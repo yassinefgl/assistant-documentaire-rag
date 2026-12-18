@@ -1,0 +1,6 @@
+# Extraction PDF avec numéros de page
+pypdf>=4.0
+# Embeddings multilingues en local (ONNX, sans GPU ni clé API)
+fastembed>=0.3
+# Vecteurs et similarité cosinus
+numpy>=1.26

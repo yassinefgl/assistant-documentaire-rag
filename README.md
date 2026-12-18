@@ -10,18 +10,28 @@ et dit « je ne sais pas » quand la réponse n'est pas dans les documents.
 
 - [x] Étape 1 — Chargement de documents texte/Markdown et découpage en chunks
       avec chevauchement, en gardant la source et la page de chaque chunk.
-- [ ] Étape 2 — Extraction PDF avec numéros de page.
-- [ ] Étape 3 — Embeddings multilingues et recherche vectorielle (top-k).
+- [x] Étape 2 — Extraction PDF avec numéros de page (pypdf), embeddings
+      multilingues en local (paraphrase-multilingual-MiniLM-L12-v2 via
+      fastembed/ONNX, 384 dimensions) et index vectoriel local (numpy,
+      similarité cosinus, sauvegarde disque).
+- [ ] Étape 3 — Recherche sémantique top-k en ligne de commande, avec scores.
 - [ ] Étape 4 — Génération de réponse avec citations et refus hors corpus.
 - [ ] Étape 5 — API FastAPI et interface de chat.
 - [ ] Étape 6 — Évaluation sur un jeu de questions de test.
 - [ ] Étape 7 — Docker Compose et déploiement.
 
-## Lancer les tests
+## Essayer
 
 ```bash
-PYTHONPATH=src python3 -m unittest discover -s tests -v
+python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
+.venv/bin/python scripts/make_sample_pdf.py   # PDF de démo (2 pages)
+PYTHONPATH=src .venv/bin/python scripts/build_index.py
+PYTHONPATH=src .venv/bin/python -m unittest discover -s tests -v
 ```
+
+Le premier lancement télécharge le modèle d'embeddings (mise en cache
+locale). Les tests, eux, n'en ont pas besoin : ils utilisent une baseline
+lexicale déterministe (`HashingEmbedder`).
 
 ## Principe
 

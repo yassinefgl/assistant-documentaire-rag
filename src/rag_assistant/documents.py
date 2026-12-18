@@ -37,15 +37,45 @@ class Chunk:
 
 
 def load_text_document(path: str | Path) -> list[Page]:
-    """Charge un fichier .txt ou .md comme un document d'une seule page.
-
-    L'extraction PDF (avec de vrais numéros de page) arrive à l'étape 2 ;
-    l'interface `Page` ne changera pas.
-    """
+    """Charge un fichier .txt ou .md comme un document d'une seule page."""
     path = Path(path)
     if path.suffix.lower() not in {".txt", ".md"}:
         raise ValueError(f"Format non pris en charge pour l'instant : {path.suffix}")
     return [Page(source=path.name, number=1, text=path.read_text(encoding="utf-8"))]
+
+
+def load_pdf_document(path: str | Path) -> list[Page]:
+    """Extrait le texte d'un PDF, une `Page` par page, numérotées dès 1.
+
+    Garder le numéro de page dès l'extraction est ce qui rendra les citations
+    vérifiables (« [procedure.pdf, p. 3] »). Limite connue : un PDF scanné
+    (image sans texte) donne des pages vides ; il faudrait de l'OCR, hors
+    périmètre du MVP.
+    """
+    path = Path(path)
+    if path.suffix.lower() != ".pdf":
+        raise ValueError(f"Pas un PDF : {path.name}")
+    try:
+        from pypdf import PdfReader
+    except ImportError as exc:
+        raise ImportError(
+            "pypdf n'est pas installé : pip install -r requirements.txt"
+        ) from exc
+    reader = PdfReader(str(path))
+    return [
+        Page(source=path.name, number=number, text=page.extract_text() or "")
+        for number, page in enumerate(reader.pages, start=1)
+    ]
+
+
+def load_document(path: str | Path) -> list[Page]:
+    """Charge un document selon son extension (.txt, .md ou .pdf)."""
+    suffix = Path(path).suffix.lower()
+    if suffix == ".pdf":
+        return load_pdf_document(path)
+    if suffix in {".txt", ".md"}:
+        return load_text_document(path)
+    raise ValueError(f"Format non pris en charge pour l'instant : {suffix}")
 
 
 def chunk_page(page: Page, max_words: int = 180, overlap_words: int = 30) -> list[Chunk]:
