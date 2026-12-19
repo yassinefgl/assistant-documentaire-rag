@@ -11,6 +11,7 @@ from .documents import (
 )
 from .embeddings import FastEmbedEmbedder, HashingEmbedder
 from .index import SearchResult, VectorIndex
+from .retrieval import format_results, search_chunks
 
 __all__ = [
     "Chunk",
@@ -24,4 +25,6 @@ __all__ = [
     "load_document",
     "load_pdf_document",
     "load_text_document",
+    "format_results",
+    "search_chunks",
 ]

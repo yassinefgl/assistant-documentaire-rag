@@ -14,7 +14,8 @@ et dit « je ne sais pas » quand la réponse n'est pas dans les documents.
       multilingues en local (paraphrase-multilingual-MiniLM-L12-v2 via
       fastembed/ONNX, 384 dimensions) et index vectoriel local (numpy,
       similarité cosinus, sauvegarde disque).
-- [ ] Étape 3 — Recherche sémantique top-k en ligne de commande, avec scores.
+- [x] Étape 3 — Recherche sémantique top-k en ligne de commande
+      (`scripts/search.py`), avec rang, score cosinus, citation et extrait.
 - [ ] Étape 4 — Génération de réponse avec citations et refus hors corpus.
 - [ ] Étape 5 — API FastAPI et interface de chat.
 - [ ] Étape 6 — Évaluation sur un jeu de questions de test.
@@ -26,6 +27,7 @@ et dit « je ne sais pas » quand la réponse n'est pas dans les documents.
 python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 .venv/bin/python scripts/make_sample_pdf.py   # PDF de démo (2 pages)
 PYTHONPATH=src .venv/bin/python scripts/build_index.py
+PYTHONPATH=src .venv/bin/python scripts/search.py --k 3 "Combien de jours de congés payés ai-je par an ?"
 PYTHONPATH=src .venv/bin/python -m unittest discover -s tests -v
 ```
 

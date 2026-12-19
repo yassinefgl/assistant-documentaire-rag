@@ -57,3 +57,34 @@ normaliser les vecteurs, et pourquoi un index numpy suffit au MVP mais pas
 à l'échelle entreprise.
 
 Prochaine étape : recherche top-k en ligne de commande avec scores.
+
+## 2026-12-19 — Étape 3 : recherche top-k en ligne de commande
+
+- `retrieval.py` : `search_chunks` embedde la question avec le même modèle
+  que les documents (indispensable : deux modèles = deux espaces de
+  vecteurs incompatibles), puis retourne les k chunks les plus proches
+  triés par score cosinus. `format_results` affiche rang, score, citation
+  [document, p. X] et extrait tronqué.
+- `scripts/search.py` : CLI (`--k`, `--index-dir`), message clair si
+  l'index n'existe pas encore (lancer `build_index.py` d'abord).
+- Point clé : la recherche retourne *toujours* les k passages les plus
+  proches, même pour une question hors corpus. Elle ne dit jamais « je ne
+  sais pas » : ce refus, basé sur un seuil de score calibré, est l'étape 4.
+- Mesuré le 2026-12-19 sur le corpus de démo (3 chunks, `--k 3`) :
+  « Combien de jours de congés payés ai-je par an ? » → politique-conges.md
+  0,702, puis 0,397 et 0,343. « Quel est le plafond pour un repas
+  d'affaires ? » → procedure-notes-de-frais.pdf p. 2 à 0,373, puis 0,208
+  et 0,162. Question hors corpus « Quelle est la capitale du Japon ? » →
+  meilleur score 0,078 seulement : l'écart avec les questions valides est
+  net sur ces exemples, mais 3 questions ne suffisent pas pour fixer un
+  seuil — il sera calibré sur le jeu d'évaluation (étape 6), pas au feeling.
+- Tests : 20 au total, verts (7 nouveaux : classement et scores, k plus
+  grand que l'index, question vide / k invalide rejetés, formatage avec
+  citation et troncature, CLI de bout en bout, index manquant).
+
+À défendre en entretien : pourquoi la question doit être embeddée avec le
+même modèle que les documents, ce que vaut un score cosinus (et pourquoi
+0,37 peut être une bonne réponse alors que 0,08 signale du hors corpus),
+et pourquoi top-k seul ne suffit pas sans seuil de refus.
+
+Prochaine étape : génération de réponse avec citations et refus hors corpus.
