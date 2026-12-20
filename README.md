@@ -17,6 +17,9 @@ et dit « je ne sais pas » quand la réponse n'est pas dans les documents.
 - [x] Étape 3 — Recherche sémantique top-k en ligne de commande
       (`scripts/search.py`), avec rang, score cosinus, citation et extrait.
 - [ ] Étape 4 — Génération de réponse avec citations et refus hors corpus.
+      En cours : la décision de refus (`refusal.py`, seuil de score
+      configurable, provisoire) est en place et testée ; la génération
+      reste à faire.
 - [ ] Étape 5 — API FastAPI et interface de chat.
 - [ ] Étape 6 — Évaluation sur un jeu de questions de test.
 - [ ] Étape 7 — Docker Compose et déploiement.

@@ -11,6 +11,7 @@ from .documents import (
 )
 from .embeddings import FastEmbedEmbedder, HashingEmbedder
 from .index import SearchResult, VectorIndex
+from .refusal import DEFAULT_REFUSAL_THRESHOLD, RefusalDecision, decide_refusal
 from .retrieval import format_results, search_chunks
 
 __all__ = [
@@ -27,4 +28,7 @@ __all__ = [
     "load_text_document",
     "format_results",
     "search_chunks",
+    "DEFAULT_REFUSAL_THRESHOLD",
+    "RefusalDecision",
+    "decide_refusal",
 ]

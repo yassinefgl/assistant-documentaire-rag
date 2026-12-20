@@ -88,3 +88,26 @@ même modèle que les documents, ce que vaut un score cosinus (et pourquoi
 et pourquoi top-k seul ne suffit pas sans seuil de refus.
 
 Prochaine étape : génération de réponse avec citations et refus hors corpus.
+
+## 2026-12-20 — Étape 4 (début) : décision de refus hors corpus
+
+- `refusal.py` : `decide_refusal` tranche à partir des scores de l'étape 3.
+  Si aucun passage n'atteint le seuil, l'assistant refuse (« Je ne sais
+  pas… ») au lieu de répondre à partir de passages hors sujet. Si au moins
+  un passage passe, seuls ceux au-dessus du seuil sont gardés pour la
+  génération à venir.
+- Seuil par défaut 0,20, *provisoire* : placé entre les scores mesurés le
+  2026-12-19 (question valide la plus faible 0,373, hors corpus 0,078),
+  mais à calibrer sur le jeu d'évaluation de l'étape 6. L'arbitrage :
+  seuil trop haut = on refuse de vraies questions ; trop bas = on répond
+  hors corpus et on risque d'halluciner.
+- Tests : 6 nouveaux (réponse au-dessus du seuil, refus hors corpus, aucun
+  résultat, score exactement au seuil, seuil configurable, seuil invalide),
+  26 au total.
+
+À défendre en entretien : pourquoi le refus se décide *avant* la
+génération, sur le score de recherche, et pourquoi le seuil se calibre sur
+des données étiquetées plutôt qu'au feeling.
+
+Prochaine étape : génération de réponse avec citations, en ne donnant au
+modèle que les passages gardés.
