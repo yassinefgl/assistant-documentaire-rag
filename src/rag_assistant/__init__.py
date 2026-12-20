@@ -10,12 +10,22 @@ from .documents import (
     load_text_document,
 )
 from .embeddings import FastEmbedEmbedder, HashingEmbedder
+from .generation import (
+    Answer,
+    ExtractiveGenerator,
+    Generation,
+    answer_question,
+    build_prompt,
+)
 from .index import SearchResult, VectorIndex
 from .refusal import DEFAULT_REFUSAL_THRESHOLD, RefusalDecision, decide_refusal
 from .retrieval import format_results, search_chunks
 
 __all__ = [
+    "Answer",
     "Chunk",
+    "ExtractiveGenerator",
+    "Generation",
     "Page",
     "SearchResult",
     "VectorIndex",
@@ -31,4 +41,6 @@ __all__ = [
     "DEFAULT_REFUSAL_THRESHOLD",
     "RefusalDecision",
     "decide_refusal",
+    "answer_question",
+    "build_prompt",
 ]

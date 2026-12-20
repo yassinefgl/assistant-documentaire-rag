@@ -16,10 +16,12 @@ et dit « je ne sais pas » quand la réponse n'est pas dans les documents.
       similarité cosinus, sauvegarde disque).
 - [x] Étape 3 — Recherche sémantique top-k en ligne de commande
       (`scripts/search.py`), avec rang, score cosinus, citation et extrait.
-- [ ] Étape 4 — Génération de réponse avec citations et refus hors corpus.
-      En cours : la décision de refus (`refusal.py`, seuil de score
-      configurable, provisoire) est en place et testée ; la génération
-      reste à faire.
+- [x] Étape 4 — Génération de réponse avec citations et refus hors corpus
+      (`scripts/ask.py`) : le refus est décidé avant toute génération, sur
+      un seuil de score provisoire (0,20, à calibrer à l'étape 6) ; la
+      réponse par défaut est extractive (phrases exactes des documents,
+      citées, zéro hallucination, sans clé API) et un prompt strict
+      (`build_prompt`) prépare le branchement d'un LLM sur la même interface.
 - [ ] Étape 5 — API FastAPI et interface de chat.
 - [ ] Étape 6 — Évaluation sur un jeu de questions de test.
 - [ ] Étape 7 — Docker Compose et déploiement.
@@ -31,6 +33,8 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 .venv/bin/python scripts/make_sample_pdf.py   # PDF de démo (2 pages)
 PYTHONPATH=src .venv/bin/python scripts/build_index.py
 PYTHONPATH=src .venv/bin/python scripts/search.py --k 3 "Combien de jours de congés payés ai-je par an ?"
+PYTHONPATH=src .venv/bin/python scripts/ask.py "Combien de jours de congés payés ai-je par an ?"
+PYTHONPATH=src .venv/bin/python scripts/ask.py "Quelle est la capitale du Japon ?"  # hors corpus : refus
 PYTHONPATH=src .venv/bin/python -m unittest discover -s tests -v
 ```
 

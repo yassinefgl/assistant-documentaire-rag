@@ -1,0 +1,207 @@
+"""Génération de la réponse, avec citations et refus hors corpus.
+
+Étape 4 du projet. L'ordre des opérations est le point important :
+
+1. On décide d'abord si on a le droit de répondre (`refusal.py`, seuil de
+   score). Si aucun passage n'atteint le seuil, on refuse *sans appeler le
+   générateur* : un modèle ne peut pas halluciner une réponse qu'on ne lui
+   demande pas.
+2. Si on répond, le générateur ne reçoit que les passages gardés (au-dessus
+   du seuil), jamais tout le top-k : les passages hors sujet sont une source
+   d'hallucinations.
+3. Les citations sont ajoutées par le code, à partir des passages que le
+   générateur déclare avoir utilisés, pas écrites par le générateur lui-même :
+   une citation inventée par un modèle serait pire qu'aucune citation.
+
+Générateur par défaut : `ExtractiveGenerator`. Il ne reformule rien, il
+sélectionne les phrases des documents les plus proches de la question et les
+cite telles quelles. Avantage : zéro hallucination possible, aucun coût,
+aucune donnée qui quitte la machine, et ça marche sans clé API. Limite
+assumée : la réponse est moins fluide qu'avec un LLM. `build_prompt` prépare
+le branchement d'un LLM (même interface `Generator`) : le prompt impose de
+répondre uniquement avec les passages fournis et de citer chaque affirmation.
+Le choix du fournisseur LLM (API hébergée vs modèle local) est une décision
+coût/confidentialité à prendre explicitement, pas un défaut silencieux.
+"""
+
+from __future__ import annotations
+
+import re
+import unicodedata
+from dataclasses import dataclass
+from typing import Protocol, Sequence
+
+from .index import SearchResult
+from .refusal import DEFAULT_REFUSAL_THRESHOLD, REFUSAL_MESSAGE, decide_refusal
+
+
+@dataclass(frozen=True)
+class Answer:
+    """Réponse finale : texte, citations vérifiables, ou refus motivé."""
+
+    text: str
+    citations: tuple[str, ...]  # ex. ("[politique-conges.md, p. 1]",)
+    refused: bool
+    best_score: float | None  # meilleur score cosinus, None si aucun résultat
+    threshold: float
+
+
+@dataclass(frozen=True)
+class Generation:
+    """Texte généré + passages réellement utilisés (pour les citations)."""
+
+    text: str
+    used_results: tuple[SearchResult, ...]
+
+
+class Generator(Protocol):
+    """Interface commune : question + passages gardés -> génération citée."""
+
+    def generate(
+        self, question: str, results: Sequence[SearchResult]
+    ) -> Generation:
+        ...
+
+
+def build_prompt(question: str, results: Sequence[SearchResult]) -> str:
+    """Prompt strict pour un futur LLM : passages seuls, citations obligatoires.
+
+    Seuls les passages gardés par le seuil sont inclus. L'instruction de
+    refus est une deuxième ligne de défense : le refus principal est déjà
+    décidé avant, sur le score (`refusal.py`), sans faire confiance au modèle.
+    """
+    passages = "\n\n".join(
+        f"{result.chunk.citation}\n{result.chunk.text.strip()}" for result in results
+    )
+    return (
+        "Tu es un assistant documentaire d'entreprise. Réponds à la question "
+        "uniquement à partir des passages ci-dessous, sans utiliser aucune "
+        "autre connaissance. Cite la source de chaque affirmation sous la "
+        "forme [document, p. X]. Si les passages ne contiennent pas la "
+        "réponse, dis exactement : « Je ne sais pas. »\n\n"
+        f"Passages :\n{passages}\n\n"
+        f"Question : {question.strip()}\n\n"
+        "Réponse :"
+    )
+
+
+# Mots-outils français : ils ne disent rien du sujet de la question, donc ils
+# ne doivent pas compter dans le choix des phrases de la réponse extractive.
+_STOPWORDS = {
+    "a", "ai", "au", "aux", "avec", "ce", "combien", "comment", "dans", "de",
+    "des", "du", "en", "est", "et", "il", "je", "la", "le", "les", "par",
+    "pour", "que", "quel", "quelle", "quels", "quelles", "qui", "se", "sur",
+    "un", "une",
+}
+
+
+def _content_words(text: str) -> set[str]:
+    """Mots significatifs, sans accents ni casse (« Congés » -> {"conges"})."""
+    normalized = unicodedata.normalize("NFKD", text.lower())
+    ascii_text = "".join(c for c in normalized if not unicodedata.combining(c))
+    return {
+        word
+        for word in re.findall(r"[a-z0-9]+", ascii_text)
+        if word not in _STOPWORDS and len(word) > 2
+    }
+
+
+def _sentences(text: str) -> list[str]:
+    """Découpe un chunk en phrases, en nettoyant les marqueurs Markdown."""
+    cleaned = re.sub(r"#+\s*", "", text).strip()
+    parts = re.split(r"(?<=[.!?])\s+", cleaned)
+    return [part.strip() for part in parts if part.strip()]
+
+
+class ExtractiveGenerator:
+    """Réponse = phrases exactes des documents, choisies et citées.
+
+    Pour chaque passage gardé, on retient sa phrase qui partage le plus de
+    mots significatifs avec la question, puis on ne garde que les phrases
+    dont ce recouvrement vaut au moins la moitié du meilleur : sur le corpus
+    de démo, le seuil de refus (0,20) laisse passer des passages voisins
+    (scores 0,397 et 0,343 pour la question congés) dont les phrases
+    n'apportent rien à la réponse. Rien n'est reformulé : ce que
+    l'utilisateur lit est mot pour mot dans le document cité.
+    """
+
+    def __init__(self, max_sentences: int = 3) -> None:
+        if max_sentences <= 0:
+            raise ValueError("max_sentences doit être positif")
+        self.max_sentences = max_sentences
+
+    def generate(
+        self, question: str, results: Sequence[SearchResult]
+    ) -> Generation:
+        question_words = _content_words(question)
+        candidates: list[tuple[int, str, SearchResult]] = []
+        for result in results:
+            sentences = _sentences(result.chunk.text)
+            if not sentences:
+                continue
+            best = max(
+                sentences,
+                key=lambda s: len(question_words & _content_words(s)),
+            )
+            overlap = len(question_words & _content_words(best))
+            candidates.append((overlap, best, result))
+        if not candidates:
+            return Generation(text="", used_results=())
+        best_overlap = max(overlap for overlap, _, _ in candidates)
+        # Au moins un mot commun, et au moins la moitié du meilleur score :
+        # écarte les passages voisins gardés par le seuil mais hors sujet.
+        minimum = max(1, (best_overlap + 1) // 2)
+        chosen = [c for c in candidates if c[0] >= minimum][: self.max_sentences]
+        if not chosen:  # question sans mot commun avec les passages
+            chosen = candidates[:1]
+        text = "\n".join(
+            f"{sentence} {result.chunk.citation}"
+            for _, sentence, result in chosen
+        )
+        return Generation(
+            text=text, used_results=tuple(result for _, _, result in chosen)
+        )
+
+
+def answer_question(
+    question: str,
+    results: list[SearchResult],
+    generator: Generator | None = None,
+    threshold: float = DEFAULT_REFUSAL_THRESHOLD,
+) -> Answer:
+    """Répond à partir des résultats de recherche, ou refuse hors corpus.
+
+    Le refus est décidé avant toute génération, et le générateur ne voit que
+    les passages au-dessus du seuil. Les citations finales sont déduites des
+    passages gardés et ajoutées par le code (voir docstring du module).
+    """
+    question = question.strip()
+    if not question:
+        raise ValueError("La question ne doit pas être vide")
+
+    decision = decide_refusal(results, threshold=threshold)
+    if not decision.should_answer:
+        return Answer(
+            text=REFUSAL_MESSAGE,
+            citations=(),
+            refused=True,
+            best_score=decision.best_score,
+            threshold=threshold,
+        )
+
+    kept = decision.kept_results
+    generation = (generator or ExtractiveGenerator()).generate(question, kept)
+    text = generation.text.strip()
+    # Citations dédupliquées, dans l'ordre des passages réellement utilisés.
+    citations = tuple(
+        dict.fromkeys(r.chunk.citation for r in generation.used_results)
+    )
+    if citations:
+        text = f"{text}\n\nSources : {', '.join(citations)}"
+    return Answer(
+        text=text,
+        citations=citations,
+        refused=False,
+        best_score=decision.best_score,
+        threshold=threshold,
+    )

@@ -111,3 +111,44 @@ des données étiquetées plutôt qu'au feeling.
 
 Prochaine étape : génération de réponse avec citations, en ne donnant au
 modèle que les passages gardés.
+
+## 2026-12-20 — Étape 4 (fin) : génération citée, refus avant génération
+
+- `generation.py` : `answer_question` enchaîne refus puis génération. Si le
+  seuil n'est pas atteint, le générateur n'est *pas appelé du tout* (testé
+  avec un faux générateur qui enregistre ses appels) : un modèle ne peut pas
+  halluciner une réponse qu'on ne lui demande pas. S'il est appelé, il ne
+  reçoit que les passages au-dessus du seuil, jamais tout le top-k.
+- Générateur par défaut extractif (`ExtractiveGenerator`) : il sélectionne
+  les phrases exactes des documents les plus proches de la question et les
+  cite telles quelles. Zéro hallucination possible, aucun coût, aucune
+  donnée qui quitte la machine, pas de clé API ; en échange, réponse moins
+  fluide qu'un LLM. Les citations finales sont ajoutées par le code à partir
+  des passages réellement utilisés, pas écrites par le générateur.
+- `build_prompt` prépare le branchement d'un LLM sur la même interface
+  (`Generator`) : prompt strict « uniquement les passages, cite chaque
+  affirmation [document, p. X], sinon dis je ne sais pas ». Le choix du
+  fournisseur (API hébergée vs modèle local) est une décision
+  coût/confidentialité explicite, pas encore prise.
+- Mesuré le 2026-12-20 sur le corpus de démo (`scripts/ask.py`) :
+  « Combien de jours de congés payés ai-je par an ? » → « 25 jours ouvrés
+  de congés payés par an » [politique-conges.md, p. 1] ; « Quel est le
+  plafond pour un repas d'affaires ? » → « remboursés jusqu'à 30 euros par
+  personne » [procedure-notes-de-frais.pdf, p. 2] ; « Quelle est la capitale
+  du Japon ? » → refus « Je ne sais pas… ». Au premier essai, la réponse
+  congés incluait aussi des phrases des passages voisins (scores 0,397 et
+  0,343, au-dessus du seuil 0,20) : le générateur écarte maintenant les
+  phrases dont le recouvrement de mots avec la question vaut moins de la
+  moitié du meilleur. Le seuil de refus reste provisoire, à calibrer à
+  l'étape 6.
+- Tests : 11 nouveaux (réponse citée, refus sans appel au générateur,
+  filtrage des passages sous le seuil, choix de phrase, accents/casse,
+  passage voisin écarté, prompt strict, CLI réponse/refus/index manquant),
+  37 au total, verts.
+
+À défendre en entretien : pourquoi le refus se décide avant la génération
+et sur le score plutôt qu'en faisant confiance au prompt, pourquoi les
+citations sont ajoutées par le code et pas par le modèle, et l'arbitrage
+extractif (fidélité totale, fluidité moindre) vs LLM (inverse).
+
+Prochaine étape : API FastAPI et interface de chat simple, sources affichées.
