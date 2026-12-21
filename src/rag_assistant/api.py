@@ -1,0 +1,135 @@
+"""API FastAPI + interface de chat : le projet devient utilisable.
+
+Étape 5 du projet. Jusqu'ici tout passait par la ligne de commande
+(`scripts/ask.py`) ; ici on expose la même chaîne (recherche top-k, seuil de
+refus, génération citée) derrière une API HTTP, avec une page de chat simple
+servie à la racine.
+
+Choix à défendre en entretien :
+
+- L'API ne réimplémente rien : elle appelle `search_chunks` puis
+  `answer_question`, exactement comme le CLI. Une seule logique métier,
+  plusieurs interfaces (CLI aujourd'hui, web ici, Slack demain).
+- `create_app(index, embedder)` reçoit ses dépendances en paramètres au lieu
+  de les charger en variables globales : les tests injectent la baseline
+  lexicale (`HashingEmbedder`) et un petit index en mémoire, sans modèle à
+  télécharger ni index sur disque. Le vrai chargement (index sauvegardé +
+  modèle multilingue) se fait dans `scripts/serve.py`, au démarrage.
+- La réponse JSON expose `refused`, `best_score` et `threshold` en plus du
+  texte : l'interface peut afficher honnêtement « refusé, meilleur score
+  0,08 < seuil 0,20 » au lieu d'un mystérieux « je ne sais pas », et ces
+  champs serviront à l'évaluation (étape 6).
+- Les sources retournées sont les passages gardés par le seuil (ceux que le
+  générateur a réellement vus), avec document, page, score et extrait :
+  l'utilisateur peut vérifier chaque citation. En cas de refus, la liste est
+  vide : montrer des passages hors sujet laisserait croire qu'ils fondent
+  la réponse.
+- Validation par Pydantic : question vide, k hors bornes ou seuil hors
+  [-1, 1] sont rejetés en 422 avant d'atteindre le code métier.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from fastapi import FastAPI, HTTPException
+from fastapi.responses import HTMLResponse
+from pydantic import BaseModel, Field
+
+from .embeddings import Embedder
+from .generation import answer_question
+from .index import VectorIndex
+from .refusal import DEFAULT_REFUSAL_THRESHOLD
+from .retrieval import search_chunks
+
+_CHAT_PAGE = Path(__file__).parent / "static" / "index.html"
+_EXCERPT_CHARS = 300
+
+
+class AskRequest(BaseModel):
+    """Question posée à l'assistant."""
+
+    question: str = Field(min_length=1, max_length=2000)
+    k: int = Field(default=5, ge=1, le=20)  # passages cherchés
+    threshold: float | None = Field(default=None, ge=-1.0, le=1.0)
+
+
+class SourceOut(BaseModel):
+    """Un passage gardé par le seuil, tel que le générateur l'a vu."""
+
+    document: str
+    page: int
+    citation: str  # ex. "[politique-conges.md, p. 1]"
+    score: float  # similarité cosinus avec la question
+    excerpt: str
+
+
+class AskResponse(BaseModel):
+    """Réponse citée, ou refus motivé par les scores."""
+
+    answer: str
+    refused: bool
+    citations: list[str]
+    sources: list[SourceOut]
+    best_score: float | None  # None si l'index est vide
+    threshold: float
+
+
+def create_app(
+    index: VectorIndex,
+    embedder: Embedder,
+    threshold: float = DEFAULT_REFUSAL_THRESHOLD,
+) -> FastAPI:
+    """Construit l'application autour d'un index et d'un embedder donnés."""
+    app = FastAPI(
+        title="Assistant documentaire d'entreprise (RAG)",
+        description=(
+            "Répond uniquement à partir des documents indexés, cite ses "
+            "sources, et refuse quand la réponse n'y est pas."
+        ),
+    )
+
+    @app.get("/", response_class=HTMLResponse, include_in_schema=False)
+    def chat_page() -> str:
+        return _CHAT_PAGE.read_text(encoding="utf-8")
+
+    @app.get("/health")
+    def health() -> dict:
+        """Sonde simple : le service répond, et sur combien de chunks."""
+        return {"status": "ok", "chunks": len(index)}
+
+    @app.post("/ask", response_model=AskResponse)
+    def ask(request: AskRequest) -> AskResponse:
+        question = request.question.strip()
+        if not question:
+            raise HTTPException(status_code=422, detail="Question vide")
+        seuil = threshold if request.threshold is None else request.threshold
+        results = search_chunks(index, embedder, question, k=request.k)
+        answer = answer_question(question, results, threshold=seuil)
+        # Sources = passages au-dessus du seuil, donc ceux donnés au
+        # générateur. Vide en cas de refus (voir docstring du module).
+        sources = (
+            []
+            if answer.refused
+            else [
+                SourceOut(
+                    document=result.chunk.source,
+                    page=result.chunk.page,
+                    citation=result.chunk.citation,
+                    score=result.score,
+                    excerpt=result.chunk.text.strip()[:_EXCERPT_CHARS],
+                )
+                for result in results
+                if result.score >= seuil
+            ]
+        )
+        return AskResponse(
+            answer=answer.text,
+            refused=answer.refused,
+            citations=list(answer.citations),
+            sources=sources,
+            best_score=answer.best_score,
+            threshold=answer.threshold,
+        )
+
+    return app

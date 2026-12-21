@@ -152,3 +152,48 @@ citations sont ajoutées par le code et pas par le modèle, et l'arbitrage
 extractif (fidélité totale, fluidité moindre) vs LLM (inverse).
 
 Prochaine étape : API FastAPI et interface de chat simple, sources affichées.
+
+## 2026-12-21 — Étape 5 : API FastAPI et interface de chat
+
+- `api.py` : `create_app(index, embedder)` expose `POST /ask` (question,
+  k et seuil optionnels), `GET /health` (état + nombre de chunks) et la page
+  de chat à la racine. L'API ne réimplémente rien : elle appelle
+  `search_chunks` puis `answer_question`, exactement comme le CLI — une
+  seule logique métier, plusieurs interfaces. Les dépendances sont reçues
+  en paramètres (injection) : les tests branchent la baseline lexicale et un
+  index en mémoire, sans modèle à télécharger ; le vrai chargement (index
+  sauvegardé + modèle multilingue, une fois au démarrage) est dans
+  `scripts/serve.py`.
+- La réponse JSON expose `refused`, `best_score` et `threshold` en plus du
+  texte et des citations : le refus est motivé (« meilleur score 0,078 <
+  seuil 0,20 ») au lieu d'être opaque, et ces champs serviront à
+  l'évaluation (étape 6). Les `sources` sont les passages au-dessus du
+  seuil — ceux que le générateur a réellement vus — avec document, page,
+  score et extrait ; vide en cas de refus, pour ne pas laisser croire que
+  des passages hors sujet fondent la réponse. Validation Pydantic :
+  question vide, k hors [1, 20] ou seuil hors [-1, 1] → 422 avant le code
+  métier.
+- Interface de chat (`static/index.html`, HTML/CSS/JS sans framework) :
+  question, réponse citée, passages retenus avec scores, refus affiché en
+  orange avec sa motivation. Tout texte venu de l'API est inséré via
+  `textContent`, jamais `innerHTML` : un document contenant du HTML ne
+  peut pas l'exécuter dans la page.
+- Mesuré le 2026-12-21, serveur réel lancé sur le corpus de démo (3
+  chunks) : `GET /health` → `{"status": "ok", "chunks": 3}` ;
+  `POST /ask` « Combien de jours de congés payés ai-je par an ? » →
+  réponse « 25 jours ouvrés… » [politique-conges.md, p. 1],
+  `best_score` 0,702, 3 passages retenus (0,702 / 0,397 / 0,343 — les deux
+  voisins passent le seuil provisoire 0,20 mais ne sont pas cités, ce que
+  l'interface montre honnêtement) ; « Quelle est la capitale du Japon ? »
+  → refus, `best_score` 0,078, sources vides ; page de chat servie en 200.
+- Tests : 7 nouveaux (health, page de chat, réponse citée avec sources
+  filtrées par le seuil, refus hors corpus sources vides, seuil forcé,
+  requêtes invalides en 422, index vide), 44 au total, verts.
+
+À défendre en entretien : pourquoi l'API réutilise la chaîne du CLI au lieu
+de la dupliquer, pourquoi les dépendances sont injectées (testabilité),
+pourquoi exposer scores et seuil dans la réponse (transparence du refus,
+évaluation), et pourquoi les sources sont vides en cas de refus.
+
+Prochaine étape : évaluation sur 30-50 questions de test (dont ~20 % hors
+corpus), métriques réelles et calibration du seuil de refus.

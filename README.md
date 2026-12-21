@@ -22,7 +22,11 @@ et dit « je ne sais pas » quand la réponse n'est pas dans les documents.
       réponse par défaut est extractive (phrases exactes des documents,
       citées, zéro hallucination, sans clé API) et un prompt strict
       (`build_prompt`) prépare le branchement d'un LLM sur la même interface.
-- [ ] Étape 5 — API FastAPI et interface de chat.
+- [x] Étape 5 — API FastAPI (`POST /ask`, `GET /health`, doc interactive
+      sur `/docs`) et interface de chat servie à la racine
+      (`scripts/serve.py`) : réponse citée, passages retenus affichés avec
+      leurs scores, refus motivé (meilleur score vs seuil). L'API réutilise
+      la même chaîne que le CLI, sans logique dupliquée.
 - [ ] Étape 6 — Évaluation sur un jeu de questions de test.
 - [ ] Étape 7 — Docker Compose et déploiement.
 
@@ -35,6 +39,7 @@ PYTHONPATH=src .venv/bin/python scripts/build_index.py
 PYTHONPATH=src .venv/bin/python scripts/search.py --k 3 "Combien de jours de congés payés ai-je par an ?"
 PYTHONPATH=src .venv/bin/python scripts/ask.py "Combien de jours de congés payés ai-je par an ?"
 PYTHONPATH=src .venv/bin/python scripts/ask.py "Quelle est la capitale du Japon ?"  # hors corpus : refus
+PYTHONPATH=src .venv/bin/python scripts/serve.py   # chat sur http://127.0.0.1:8000, doc API sur /docs
 PYTHONPATH=src .venv/bin/python -m unittest discover -s tests -v
 ```
 

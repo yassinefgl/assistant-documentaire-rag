@@ -1,0 +1,113 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Assistant documentaire (RAG)</title>
+<style>
+  body { font-family: system-ui, sans-serif; margin: 0 auto; max-width: 760px; padding: 1rem; }
+  h1 { font-size: 1.3rem; }
+  .aide { color: #555; font-size: 0.9rem; }
+  #messages { display: flex; flex-direction: column; gap: 0.75rem; margin: 1rem 0; }
+  .msg { border: 1px solid #ddd; border-radius: 8px; padding: 0.6rem 0.8rem; white-space: pre-wrap; }
+  .question { background: #eef4ff; align-self: flex-end; }
+  .reponse { background: #f7f7f7; align-self: flex-start; }
+  .refus { background: #fff4e5; }
+  .sources { margin-top: 0.5rem; font-size: 0.85rem; color: #333; }
+  .sources li { margin-bottom: 0.35rem; }
+  .score { color: #666; }
+  form { display: flex; gap: 0.5rem; }
+  input[type="text"] { flex: 1; padding: 0.6rem; font-size: 1rem; }
+  button { padding: 0.6rem 1rem; font-size: 1rem; cursor: pointer; }
+</style>
+</head>
+<body>
+<h1>Assistant documentaire d'entreprise</h1>
+<p class="aide">
+  Pose une question : la réponse vient uniquement des documents indexés,
+  avec ses sources. Hors des documents, l'assistant dit « je ne sais pas »
+  plutôt que d'inventer. Essaie par exemple :
+  « Combien de jours de congés payés ai-je par an ? » puis
+  « Quelle est la capitale du Japon ? ».
+</p>
+
+<div id="messages"></div>
+
+<form id="formulaire">
+  <input type="text" id="question" placeholder="Ta question…" autocomplete="off" required>
+  <button type="submit" id="envoyer">Envoyer</button>
+</form>
+
+<script>
+const messages = document.getElementById("messages");
+const formulaire = document.getElementById("formulaire");
+const champ = document.getElementById("question");
+const bouton = document.getElementById("envoyer");
+
+// textContent partout (jamais innerHTML avec du texte venu de l'API) :
+// un document contenant du HTML ne doit pas pouvoir l'exécuter ici.
+function ajouterMessage(texte, classe) {
+  const div = document.createElement("div");
+  div.className = "msg " + classe;
+  div.textContent = texte;
+  messages.appendChild(div);
+  div.scrollIntoView({ behavior: "smooth" });
+  return div;
+}
+
+function afficherReponse(data) {
+  const div = ajouterMessage(data.answer, "reponse" + (data.refused ? " refus" : ""));
+  if (data.refused && data.best_score !== null) {
+    const detail = document.createElement("div");
+    detail.className = "sources";
+    detail.textContent =
+      "Refus motivé : meilleur score de recherche " +
+      data.best_score.toFixed(3) + " < seuil " + data.threshold.toFixed(2) + ".";
+    div.appendChild(detail);
+  }
+  if (data.sources.length > 0) {
+    const titre = document.createElement("div");
+    titre.className = "sources";
+    titre.textContent = "Passages retenus (au-dessus du seuil de pertinence) :";
+    div.appendChild(titre);
+    const liste = document.createElement("ul");
+    liste.className = "sources";
+    for (const source of data.sources) {
+      const item = document.createElement("li");
+      const citation = document.createElement("strong");
+      citation.textContent = source.citation + " ";
+      const score = document.createElement("span");
+      score.className = "score";
+      score.textContent = "(score " + source.score.toFixed(3) + ") ";
+      item.append(citation, score, document.createTextNode(source.excerpt));
+      liste.appendChild(item);
+    }
+    div.appendChild(liste);
+  }
+}
+
+formulaire.addEventListener("submit", async (evenement) => {
+  evenement.preventDefault();
+  const question = champ.value.trim();
+  if (!question) return;
+  ajouterMessage(question, "question");
+  champ.value = "";
+  bouton.disabled = true;
+  try {
+    const reponse = await fetch("/ask", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ question: question }),
+    });
+    if (!reponse.ok) throw new Error("HTTP " + reponse.status);
+    afficherReponse(await reponse.json());
+  } catch (erreur) {
+    ajouterMessage("Erreur : impossible de joindre l'API (" + erreur.message + ").", "reponse refus");
+  } finally {
+    bouton.disabled = false;
+    champ.focus();
+  }
+});
+</script>
+</body>
+</html>
