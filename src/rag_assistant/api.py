@@ -17,7 +17,7 @@ Choix à défendre en entretien :
   modèle multilingue) se fait dans `scripts/serve.py`, au démarrage.
 - La réponse JSON expose `refused`, `best_score` et `threshold` en plus du
   texte : l'interface peut afficher honnêtement « refusé, meilleur score
-  0,08 < seuil 0,20 » au lieu d'un mystérieux « je ne sais pas », et ces
+  0,08 < seuil 0,36 » au lieu d'un mystérieux « je ne sais pas », et ces
   champs serviront à l'évaluation (étape 6).
 - Les sources retournées sont les passages gardés par le seuil (ceux que le
   générateur a réellement vus), avec document, page, score et extrait :

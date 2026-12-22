@@ -1,0 +1,40 @@
+{"question": "Combien de jours de congés payés ai-je par an ?", "expected_source": "politique-conges.md", "expected_page": 1, "expected_terms": ["25 jours"]}
+{"question": "Combien de temps à l'avance faut-il demander ses congés ?", "expected_source": "politique-conges.md", "expected_page": 1, "expected_terms": ["15 jours"]}
+{"question": "Que deviennent les congés non pris à la fin de l'année ?", "expected_source": "politique-conges.md", "expected_page": 1, "expected_terms": ["31 décembre", "perdus"]}
+{"question": "How many days per week can I work from home?", "expected_source": "teletravail.md", "expected_page": 1, "expected_terms": ["2 jours"]}
+{"question": "Quelle indemnité est versée pour les jours de télétravail ?", "expected_source": "teletravail.md", "expected_page": 1, "expected_terms": ["2,50 euros", "55 euros"]}
+{"question": "À quelle fréquence mon ordinateur portable est-il renouvelé ?", "expected_source": "materiel-informatique.md", "expected_page": 1, "expected_terms": ["4 ans"]}
+{"question": "Que faire si mon ordinateur tombe en panne et que je suis bloqué ?", "expected_source": "materiel-informatique.md", "expected_page": 1, "expected_terms": ["ordinateur de prêt"]}
+{"question": "Combien de caractères doit contenir mon mot de passe professionnel ?", "expected_source": "securite-informatique.md", "expected_page": 1, "expected_terms": ["14 caractères"]}
+{"question": "Je reçois un courriel suspect, que dois-je faire ?", "expected_source": "securite-informatique.md", "expected_page": 1, "expected_terms": ["hameçonnage"]}
+{"question": "Quel est mon budget annuel pour me former ?", "expected_source": "formation.md", "expected_page": 1, "expected_terms": ["2 000 euros"]}
+{"question": "Combien de temps avant une formation faut-il déposer la demande ?", "expected_source": "formation.md", "expected_page": 1, "expected_terms": ["30 jours"]}
+{"question": "Quelle part de la mutuelle santé est payée par l'entreprise ?", "expected_source": "mutuelle-sante.md", "expected_page": 1, "expected_terms": ["70 %"]}
+{"question": "Puis-je ajouter mon conjoint et mes enfants à la mutuelle ?", "expected_source": "mutuelle-sante.md", "expected_page": 1, "expected_terms": ["ayants droit", "30 jours"]}
+{"question": "Quelle est la valeur d'un ticket restaurant et qui le finance ?", "expected_source": "tickets-restaurant.md", "expected_page": 1, "expected_terms": ["11 euros", "60 %"]}
+{"question": "Combien de tickets restaurant puis-je recevoir au maximum par mois ?", "expected_source": "tickets-restaurant.md", "expected_page": 1, "expected_terms": ["22 tickets"]}
+{"question": "Quel est le plafond de remboursement d'une nuit d'hôtel à Paris ?", "expected_source": "deplacements-professionnels.md", "expected_page": 1, "expected_terms": ["120 euros"]}
+{"question": "Puis-je demander une avance avant un déplacement professionnel ?", "expected_source": "deplacements-professionnels.md", "expected_page": 1, "expected_terms": ["500 euros", "7 jours"]}
+{"question": "Combien d'heures travaillons-nous par semaine ?", "expected_source": "horaires-temps-de-travail.md", "expected_page": 1, "expected_terms": ["37 heures"]}
+{"question": "Quelles sont les plages de présence obligatoire au bureau ?", "expected_source": "horaires-temps-de-travail.md", "expected_page": 1, "expected_terms": ["9 h 30", "16 h 30"]}
+{"question": "Je suis malade ce matin, qui dois-je prévenir et avant quelle heure ?", "expected_source": "conges-maladie.md", "expected_page": 1, "expected_terms": ["10 h"]}
+{"question": "Sous quel délai faut-il envoyer l'arrêt de travail aux ressources humaines ?", "expected_source": "conges-maladie.md", "expected_page": 1, "expected_terms": ["48 heures"]}
+{"question": "Combien de jours dure le congé de paternité ?", "expected_source": "parentalite.md", "expected_page": 1, "expected_terms": ["25 jours"]}
+{"question": "Après un congé maternité, comment se passe le retour au travail ?", "expected_source": "parentalite.md", "expected_page": 1, "expected_terms": ["entretien de retour", "15 jours"]}
+{"question": "Quels sont les horaires du support informatique ?", "expected_source": "support-informatique.md", "expected_page": 1, "expected_terms": ["8 h à 18 h"]}
+{"question": "En combien de temps un incident bloquant reçoit-il une première réponse ?", "expected_source": "support-informatique.md", "expected_page": 1, "expected_terms": ["1 heure"]}
+{"question": "Puis-je prêter mon badge d'accès à un collègue ?", "expected_source": "acces-locaux.md", "expected_page": 1, "expected_terms": ["strictement personnel", "interdit"]}
+{"question": "Comment enregistrer un visiteur qui vient me voir au bureau ?", "expected_source": "acces-locaux.md", "expected_page": 1, "expected_terms": ["24 heures"]}
+{"question": "Quand ont lieu les entretiens annuels d'évaluation ?", "expected_source": "evaluation-annuelle.md", "expected_page": 1, "expected_terms": ["janvier", "février"]}
+{"question": "Après combien de temps puis-je candidater à un poste interne ?", "expected_source": "mobilite-interne.md", "expected_page": 1, "expected_terms": ["18 mois"]}
+{"question": "Quelle prime est versée pour une semaine d'astreinte ?", "expected_source": "astreintes.md", "expected_page": 1, "expected_terms": ["250 euros"]}
+{"question": "Avant quelle date faut-il soumettre ses notes de frais ?", "expected_source": "procedure-notes-de-frais.pdf", "expected_page": 1, "expected_terms": ["avant le 5"]}
+{"question": "Quel est le plafond pour un repas d'affaires ?", "expected_source": "procedure-notes-de-frais.pdf", "expected_page": 2, "expected_terms": ["30 euros"]}
+{"question": "Quelle est la capitale du Japon ?", "expected_source": null}
+{"question": "Quel temps fera-t-il demain à Dijon ?", "expected_source": null}
+{"question": "Qui a gagné le match de football hier soir ?", "expected_source": null}
+{"question": "Quelle est la recette du couscous traditionnel ?", "expected_source": null}
+{"question": "Quel est le salaire moyen d'un data scientist en France ?", "expected_source": null}
+{"question": "Combien de jours de congés pour mon mariage ?", "expected_source": null}
+{"question": "Quel est le cours de l'action de l'entreprise aujourd'hui ?", "expected_source": null}
+{"question": "Qui est le directeur général de l'entreprise ?", "expected_source": null}

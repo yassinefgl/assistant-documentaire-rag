@@ -197,3 +197,56 @@ pourquoi exposer scores et seuil dans la réponse (transparence du refus,
 
 Prochaine étape : évaluation sur 30-50 questions de test (dont ~20 % hors
 corpus), métriques réelles et calibration du seuil de refus.
+
+## 2026-12-22 — Étape 6 : évaluation sur 40 questions, calibration du seuil
+
+- Corpus élargi avant d'évaluer (évaluer sur 3 chunks n'aurait rien voulu
+  dire) : 15 documents fictifs ajoutés (télétravail, matériel, sécurité,
+  formation, mutuelle, tickets restaurant, déplacements, horaires, maladie,
+  parentalité, support, accès, évaluation annuelle, mobilité, astreintes),
+  le paragraphe télétravail sorti de politique-conges.md vers son propre
+  document. Total : 17 documents, 18 chunks.
+- Jeu d'évaluation `data/eval/questions.jsonl` : 40 questions étiquetées,
+  32 dans le corpus (document + page attendus, termes que la réponse doit
+  contenir, dont 1 en anglais) et 8 hors corpus (20 %), dont des pièges
+  proches du sujet (« congés pour mon mariage », « salaire moyen d'un data
+  scientist ») et pas seulement des questions absurdes.
+- `evaluation.py` + `scripts/evaluate.py` : la vraie chaîne tourne sur le
+  jeu, rapport généré dans `docs/evaluation.md`. Métriques : hit@1/hit@5/MRR
+  pour la recherche, précision/rappel/F1 pour le refus, réponses contenant
+  les termes attendus, citations sur le bon document. Vérification par
+  sous-chaînes normalisées : reproductible et sans coût, mais elle ne juge
+  pas les reformulations.
+- Mesuré le 2026-12-22 (top-5, seuil provisoire 0,20) : hit@1 78,1 %,
+  hit@5 100 %, MRR 0,872 — le bon document est toujours dans les 5, mais pas
+  toujours premier (la question en anglais sur le télétravail classe le bon
+  document 4e). Réponses exactes 90,6 %, citations exactes 96,9 %.
+- Le refus, lui, était faible : à 0,20, seulement 3 questions hors corpus
+  sur 8 refusées (F1 0,545). Les pièges proches du sujet scorent haut :
+  « congés pour mon mariage » 0,548, « cours de l'action » 0,413, « salaire
+  moyen » 0,403 — plus haut que certaines vraies questions (la plus faible :
+  0,364). Un seuil sur le score seul ne distingue pas « proche du sujet » de
+  « la réponse est dans le document ».
+- Calibration par balayage : optimum F1 à 0,358, seuil par défaut passé à
+  0,36 (F1 0,769, 3 réponses à tort restantes, 0 refus à tort sur le jeu).
+  Arbitrage assumé : répondre à tort est l'erreur dangereuse, donc on
+  accepte le coût mesuré — réponses exactes 90,6 % → 84,4 %, parce que le
+  même seuil filtre aussi les passages donnés au générateur et écarte
+  parfois le bon document classé 2e ou 3e. Découpler seuil de refus et
+  filtrage du contexte est une amélioration à mesurer, pas à supposer.
+- Limite honnête : le seuil est calibré sur le même jeu qui le mesure, donc
+  le F1 calibré est optimiste, et la marge est mince (0,351 hors corpus vs
+  0,364 valide). Suite : jeu plus grand issu de vraies questions, jeu de
+  test jamais touché pendant la calibration, et un contrôle de
+  « répondabilité » au-delà du score pour les pièges proches du sujet.
+- Tests : 6 nouveaux (chargement du jeu, ligne invalide, métriques sur
+  petit jeu, rapport, calibration qui sépare, sans scores), 50 au total,
+  verts.
+
+À défendre en entretien : pourquoi évaluer avant d'optimiser, ce que
+mesurent hit@k/MRR et le F1 du refus, pourquoi les questions hors corpus
+doivent inclure des pièges proches du sujet, et pourquoi un seuil calibré
+sur le jeu de test est un chiffre optimiste à annoncer comme tel.
+
+Prochaine étape : Docker Compose, README final (architecture, choix,
+métriques, limites), démo.

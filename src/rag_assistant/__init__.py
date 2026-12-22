@@ -10,6 +10,15 @@ from .documents import (
     load_text_document,
 )
 from .embeddings import FastEmbedEmbedder, HashingEmbedder
+from .evaluation import (
+    CaseResult,
+    EvalCase,
+    Metrics,
+    calibrate_threshold,
+    evaluate,
+    format_report,
+    load_dataset,
+)
 from .generation import (
     Answer,
     ExtractiveGenerator,
@@ -43,4 +52,11 @@ __all__ = [
     "decide_refusal",
     "answer_question",
     "build_prompt",
+    "CaseResult",
+    "EvalCase",
+    "Metrics",
+    "calibrate_threshold",
+    "evaluate",
+    "format_report",
+    "load_dataset",
 ]

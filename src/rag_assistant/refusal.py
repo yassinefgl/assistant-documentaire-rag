@@ -8,13 +8,16 @@ plutôt que de laisser le modèle inventer une réponse à partir de passages
 hors sujet. C'est ce refus qui distingue un assistant documentaire fiable
 d'un chatbot qui hallucine.
 
-Le seuil par défaut est *provisoire*. Il est placé entre les scores mesurés
-sur le corpus de démo le 2026-12-19 (question valide la plus faible : 0,373 ;
-question hors corpus « Quelle est la capitale du Japon ? » : 0,078), mais
-trois questions ne suffisent pas à le fixer : il sera calibré sur le jeu
-d'évaluation de l'étape 6 (questions valides et hors corpus étiquetées),
-en arbitrant entre refuser à tort une vraie question et répondre à tort
-hors corpus.
+Le seuil par défaut a d'abord été provisoire (0,20, placé entre quelques
+scores mesurés à la main), puis calibré à l'étape 6 sur le jeu d'évaluation
+de 40 questions étiquetées (`docs/evaluation.md`) : à 0,20, 5 questions hors
+corpus sur 8 recevaient une réponse ; le balayage des seuils donne 0,358
+comme optimum du F1 du refus, arrondi à 0,36. À ce seuil, aucune question
+valide du jeu n'est refusée, mais 3 questions hors corpus proches du sujet
+(« congés pour mon mariage », score 0,548) passent encore : un seuil sur le
+score seul ne distingue pas « proche du sujet » de « réponse présente », et
+le seuil est calibré sur le même jeu qui le mesure, donc à revalider sur un
+jeu plus grand avant tout usage réel.
 """
 
 from __future__ import annotations
@@ -23,8 +26,8 @@ from dataclasses import dataclass
 
 from .index import SearchResult
 
-# Seuil provisoire, à calibrer à l'étape 6 (voir docstring du module).
-DEFAULT_REFUSAL_THRESHOLD = 0.20
+# Seuil calibré à l'étape 6 sur 40 questions étiquetées (voir docstring).
+DEFAULT_REFUSAL_THRESHOLD = 0.36
 
 REFUSAL_MESSAGE = (
     "Je ne sais pas : je n'ai trouvé aucun passage pertinent dans les "

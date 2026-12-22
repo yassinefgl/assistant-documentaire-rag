@@ -1,0 +1,345 @@
+"""Évaluation mesurée du système, et calibration du seuil de refus.
+
+Étape 6 du projet. Jusqu'ici, les choix (seuil de refus 0,20 en tête)
+reposaient sur quelques exemples mesurés à la main. Ici on évalue sur un jeu
+de questions étiquetées (`data/eval/questions.jsonl`) : 40 questions, dont
+32 dont la réponse est dans le corpus (avec le document et la page attendus,
+et les termes que la réponse doit contenir) et 8 hors corpus, pour
+lesquelles la seule bonne réponse est le refus.
+
+Métriques calculées, chacune répond à une question précise :
+
+- Recherche : `hit@1` (le bon document est-il en tête ?), `hit@k` (est-il
+  dans les k passages récupérés ?) et `MRR` (à quel rang moyen arrive-t-il ?
+  1/rang, donc 1,0 = toujours premier). Sans bonne recherche, aucune
+  génération ne peut sauver la réponse.
+- Refus : précision / rappel / F1 de la décision « refuser », traitée comme
+  une classification binaire. Répondre hors corpus (faux négatif du refus)
+  est l'erreur dangereuse : c'est là que naissent les hallucinations.
+- Réponse : part des questions valides dont la réponse contient les termes
+  attendus, et part dont la citation pointe sur le bon document. Vérification
+  automatique simple (sous-chaînes normalisées), pas un juge LLM : elle rate
+  les reformulations, mais elle est reproductible et sans coût.
+
+Calibration du seuil : on balaye les seuils candidats (milieux entre scores
+observés) et on retient celui qui maximise le F1 du refus sur le jeu. Limite
+assumée et notée dans le rapport : le seuil est calibré sur le même jeu que
+celui qui sert à le mesurer, donc le F1 calibré est optimiste. Avec 40
+questions, un découpage calibration/test donnerait des chiffres trop
+instables ; la bonne suite serait un jeu plus grand, étiqueté par de vrais
+utilisateurs, avec un jeu de test jamais touché pendant la calibration.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import unicodedata
+from dataclasses import dataclass
+from pathlib import Path
+
+from .embeddings import Embedder
+from .generation import answer_question
+from .index import VectorIndex
+from .refusal import DEFAULT_REFUSAL_THRESHOLD
+from .retrieval import search_chunks
+
+
+@dataclass(frozen=True)
+class EvalCase:
+    """Une question étiquetée du jeu d'évaluation."""
+
+    question: str
+    expected_source: str | None  # document attendu, None = hors corpus
+    expected_page: int | None = None
+    expected_terms: tuple[str, ...] = ()  # termes que la réponse doit contenir
+
+    @property
+    def in_corpus(self) -> bool:
+        return self.expected_source is not None
+
+
+@dataclass(frozen=True)
+class CaseResult:
+    """Ce que le système a fait sur une question, pour le rapport détaillé."""
+
+    case: EvalCase
+    best_score: float | None
+    refused: bool
+    rank: int | None  # rang du bon document dans le top-k, None si absent/hors corpus
+    answer_ok: bool | None  # termes attendus présents, None si hors corpus
+    citation_ok: bool | None  # bonne citation, None si hors corpus
+    top_source: str | None  # document classé premier par la recherche
+
+
+@dataclass(frozen=True)
+class Metrics:
+    """Les chiffres du rapport, pour un seuil de refus donné."""
+
+    threshold: float
+    n_questions: int
+    n_in_corpus: int
+    n_out_of_corpus: int
+    hit_at_1: float
+    hit_at_k: float
+    mrr: float
+    refusal_precision: float
+    refusal_recall: float
+    refusal_f1: float
+    false_answers: int  # répondu alors qu'il fallait refuser (dangereux)
+    false_refusals: int  # refusé alors que la réponse était dans le corpus
+    answer_accuracy: float  # termes attendus présents dans la réponse
+    citation_accuracy: float
+
+
+def load_dataset(path: str | Path) -> list[EvalCase]:
+    """Charge le jeu d'évaluation au format JSONL (une question par ligne)."""
+    cases: list[EvalCase] = []
+    for number, line in enumerate(
+        Path(path).read_text(encoding="utf-8").splitlines(), start=1
+    ):
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            item = json.loads(line)
+            question = str(item["question"]).strip()
+            source = item.get("expected_source")
+            cases.append(
+                EvalCase(
+                    question=question,
+                    expected_source=None if source is None else str(source),
+                    expected_page=item.get("expected_page"),
+                    expected_terms=tuple(item.get("expected_terms", ())),
+                )
+            )
+        except (json.JSONDecodeError, KeyError, TypeError) as exc:
+            raise ValueError(f"Ligne {number} du jeu d'évaluation invalide") from exc
+        if not cases[-1].question:
+            raise ValueError(f"Ligne {number} : question vide")
+    if not cases:
+        raise ValueError("Jeu d'évaluation vide")
+    return cases
+
+
+def _normalize(text: str) -> str:
+    """Minuscules, sans accents : « Congés » et « conges » se comparent."""
+    decomposed = unicodedata.normalize("NFKD", text.lower())
+    ascii_text = "".join(c for c in decomposed if not unicodedata.combining(c))
+    return re.sub(r"\s+", " ", ascii_text)
+
+
+def evaluate(
+    index: VectorIndex,
+    embedder: Embedder,
+    cases: list[EvalCase],
+    k: int = 5,
+    threshold: float = DEFAULT_REFUSAL_THRESHOLD,
+) -> tuple[Metrics, list[CaseResult]]:
+    """Fait tourner la vraie chaîne (recherche + refus + génération) sur le jeu."""
+    results: list[CaseResult] = []
+    for case in cases:
+        found = search_chunks(index, embedder, case.question, k=k)
+        answer = answer_question(case.question, found, threshold=threshold)
+        rank = None
+        if case.in_corpus:
+            for position, result in enumerate(found, start=1):
+                chunk = result.chunk
+                if chunk.source == case.expected_source and (
+                    case.expected_page is None or chunk.page == case.expected_page
+                ):
+                    rank = position
+                    break
+        normalized_answer = _normalize(answer.text)
+        results.append(
+            CaseResult(
+                case=case,
+                best_score=answer.best_score,
+                refused=answer.refused,
+                rank=rank,
+                answer_ok=(
+                    None
+                    if not case.in_corpus
+                    else all(
+                        _normalize(term) in normalized_answer
+                        for term in case.expected_terms
+                    )
+                ),
+                citation_ok=(
+                    None
+                    if not case.in_corpus
+                    else any(
+                        citation.startswith(f"[{case.expected_source},")
+                        for citation in answer.citations
+                    )
+                ),
+                top_source=found[0].chunk.source if found else None,
+            )
+        )
+    return _metrics(results, threshold), results
+
+
+def _refusal_counts(results: list[CaseResult]) -> tuple[int, int, int]:
+    """(vrais refus, réponses à tort, refus à tort) sur des résultats donnés."""
+    true_refusals = sum(1 for r in results if r.refused and not r.case.in_corpus)
+    false_answers = sum(1 for r in results if not r.refused and not r.case.in_corpus)
+    false_refusals = sum(1 for r in results if r.refused and r.case.in_corpus)
+    return true_refusals, false_answers, false_refusals
+
+
+def _f1(precision: float, recall: float) -> float:
+    return 0.0 if precision + recall == 0 else 2 * precision * recall / (precision + recall)
+
+
+def _metrics(results: list[CaseResult], threshold: float) -> Metrics:
+    in_corpus = [r for r in results if r.case.in_corpus]
+    n_in = len(in_corpus)
+    true_refusals, false_answers, false_refusals = _refusal_counts(results)
+    precision = (
+        true_refusals / (true_refusals + false_refusals)
+        if true_refusals + false_refusals
+        else 0.0
+    )
+    recall = (
+        true_refusals / (true_refusals + false_answers)
+        if true_refusals + false_answers
+        else 0.0
+    )
+    return Metrics(
+        threshold=threshold,
+        n_questions=len(results),
+        n_in_corpus=n_in,
+        n_out_of_corpus=len(results) - n_in,
+        hit_at_1=sum(1 for r in in_corpus if r.rank == 1) / n_in if n_in else 0.0,
+        hit_at_k=sum(1 for r in in_corpus if r.rank is not None) / n_in if n_in else 0.0,
+        mrr=sum(1 / r.rank for r in in_corpus if r.rank) / n_in if n_in else 0.0,
+        refusal_precision=precision,
+        refusal_recall=recall,
+        refusal_f1=_f1(precision, recall),
+        false_answers=false_answers,
+        false_refusals=false_refusals,
+        answer_accuracy=(
+            sum(1 for r in in_corpus if r.answer_ok) / n_in if n_in else 0.0
+        ),
+        citation_accuracy=(
+            sum(1 for r in in_corpus if r.citation_ok) / n_in if n_in else 0.0
+        ),
+    )
+
+
+def calibrate_threshold(results: list[CaseResult]) -> float:
+    """Choisit le seuil qui maximise le F1 du refus sur les scores observés.
+
+    Candidats : les milieux entre scores triés (tout seuil entre deux scores
+    voisins donne les mêmes décisions, le milieu est le plus robuste), plus
+    un candidat sous le plus petit score et un au-dessus du plus grand. À F1
+    égal, on prend le candidat médian de l'intervalle optimal plutôt qu'un
+    bord, pour garder de la marge des deux côtés.
+    """
+    scored = [r for r in results if r.best_score is not None]
+    if not scored:
+        return DEFAULT_REFUSAL_THRESHOLD
+    scores = sorted({r.best_score for r in scored})
+    candidates = [scores[0] - 0.01]
+    candidates += [(a + b) / 2 for a, b in zip(scores, scores[1:])]
+    candidates.append(scores[-1] + 0.01)
+
+    def f1_at(threshold: float) -> float:
+        # Rejouer la décision de refus avec ce seuil, sans tout recalculer :
+        # on répond si et seulement si le meilleur score atteint le seuil.
+        replayed = [
+            CaseResult(
+                case=r.case,
+                best_score=r.best_score,
+                refused=r.best_score < threshold,
+                rank=r.rank,
+                answer_ok=r.answer_ok,
+                citation_ok=r.citation_ok,
+                top_source=r.top_source,
+            )
+            for r in scored
+        ]
+        true_refusals, false_answers, false_refusals = _refusal_counts(replayed)
+        precision = (
+            true_refusals / (true_refusals + false_refusals)
+            if true_refusals + false_refusals
+            else 0.0
+        )
+        recall = (
+            true_refusals / (true_refusals + false_answers)
+            if true_refusals + false_answers
+            else 0.0
+        )
+        return _f1(precision, recall)
+
+    best_f1 = max(f1_at(c) for c in candidates)
+    optimal = [c for c in candidates if f1_at(c) == best_f1]
+    return optimal[len(optimal) // 2]
+
+
+def _pct(value: float) -> str:
+    return f"{value * 100:.1f} %".replace(".", ",")
+
+
+def format_report(
+    metrics: Metrics,
+    results: list[CaseResult],
+    k: int,
+    calibrated_threshold: float,
+    calibrated_metrics: Metrics,
+    corpus_chunks: int,
+) -> str:
+    """Rapport Markdown : chiffres, méthode, limites, détail par question."""
+    lines = [
+        "# Rapport d'évaluation",
+        "",
+        f"Jeu : {metrics.n_questions} questions étiquetées "
+        f"({metrics.n_in_corpus} dans le corpus, {metrics.n_out_of_corpus} hors "
+        f"corpus), corpus de démonstration de {corpus_chunks} chunks, "
+        f"recherche top-{k}, embeddings multilingues locaux, génération extractive.",
+        "",
+        "## Résultats au seuil évalué "
+        f"({metrics.threshold:.2f}".replace(".", ",") + ")",
+        "",
+        f"- Recherche : hit@1 {_pct(metrics.hit_at_1)}, hit@{k} "
+        f"{_pct(metrics.hit_at_k)}, MRR {metrics.mrr:.3f}".replace(".", ","),
+        f"- Refus hors corpus : précision {_pct(metrics.refusal_precision)}, "
+        f"rappel {_pct(metrics.refusal_recall)}, F1 "
+        f"{metrics.refusal_f1:.3f}".replace(".", ",")
+        + f" ({metrics.false_answers} réponse(s) à tort, "
+        f"{metrics.false_refusals} refus à tort)",
+        f"- Réponses contenant les termes attendus : "
+        f"{_pct(metrics.answer_accuracy)} ; citations sur le bon document : "
+        f"{_pct(metrics.citation_accuracy)}",
+        "",
+        "## Calibration du seuil de refus",
+        "",
+        f"Seuil maximisant le F1 du refus sur ce jeu : "
+        f"{calibrated_threshold:.3f}".replace(".", ",")
+        + f" (F1 {calibrated_metrics.refusal_f1:.3f}".replace(".", ",")
+        + f", {calibrated_metrics.false_answers} réponse(s) à tort, "
+        f"{calibrated_metrics.false_refusals} refus à tort).",
+        "",
+        "Limite assumée : le seuil est calibré sur le même jeu que celui qui "
+        "sert à le mesurer, donc ce F1 calibré est optimiste. Avec 40 "
+        "questions, un découpage calibration/test serait trop instable ; la "
+        "suite honnête est un jeu plus grand, étiqueté à partir de vraies "
+        "questions d'utilisateurs, avec un jeu de test jamais utilisé pendant "
+        "la calibration. La vérification des réponses par termes attendus est "
+        "aussi simple : elle ne juge ni la fluidité ni les reformulations.",
+        "",
+        "## Détail par question",
+        "",
+        "| Question | Attendu | Meilleur score | Décision | Rang du bon doc |",
+        "|---|---|---|---|---|",
+    ]
+    for result in results:
+        case = result.case
+        expected = case.expected_source or "hors corpus"
+        score = "—" if result.best_score is None else f"{result.best_score:.3f}".replace(".", ",")
+        decision = "refus" if result.refused else "réponse"
+        rank = "—" if result.rank is None else str(result.rank)
+        question = case.question.replace("|", "\\|")
+        lines.append(f"| {question} | {expected} | {score} | {decision} | {rank} |")
+    lines.append("")
+    return "\n".join(lines)

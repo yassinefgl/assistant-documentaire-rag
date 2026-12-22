@@ -18,7 +18,8 @@ et dit « je ne sais pas » quand la réponse n'est pas dans les documents.
       (`scripts/search.py`), avec rang, score cosinus, citation et extrait.
 - [x] Étape 4 — Génération de réponse avec citations et refus hors corpus
       (`scripts/ask.py`) : le refus est décidé avant toute génération, sur
-      un seuil de score provisoire (0,20, à calibrer à l'étape 6) ; la
+      un seuil de score (d'abord provisoire à 0,20, calibré à 0,36 à
+      l'étape 6) ; la
       réponse par défaut est extractive (phrases exactes des documents,
       citées, zéro hallucination, sans clé API) et un prompt strict
       (`build_prompt`) prépare le branchement d'un LLM sur la même interface.
@@ -27,7 +28,11 @@ et dit « je ne sais pas » quand la réponse n'est pas dans les documents.
       (`scripts/serve.py`) : réponse citée, passages retenus affichés avec
       leurs scores, refus motivé (meilleur score vs seuil). L'API réutilise
       la même chaîne que le CLI, sans logique dupliquée.
-- [ ] Étape 6 — Évaluation sur un jeu de questions de test.
+- [x] Étape 6 — Évaluation sur 40 questions étiquetées (32 dans le corpus,
+      8 hors corpus) et calibration du seuil de refus : corpus élargi à 17
+      documents fictifs (18 chunks), hit@1 78,1 %, hit@5 100 %, MRR 0,872,
+      F1 du refus 0,545 au seuil provisoire 0,20 puis 0,769 au seuil calibré
+      0,36. Rapport complet et limites dans `docs/evaluation.md`.
 - [ ] Étape 7 — Docker Compose et déploiement.
 
 ## Essayer
@@ -40,6 +45,7 @@ PYTHONPATH=src .venv/bin/python scripts/search.py --k 3 "Combien de jours de con
 PYTHONPATH=src .venv/bin/python scripts/ask.py "Combien de jours de congés payés ai-je par an ?"
 PYTHONPATH=src .venv/bin/python scripts/ask.py "Quelle est la capitale du Japon ?"  # hors corpus : refus
 PYTHONPATH=src .venv/bin/python scripts/serve.py   # chat sur http://127.0.0.1:8000, doc API sur /docs
+PYTHONPATH=src .venv/bin/python scripts/evaluate.py   # métriques sur les 40 questions étiquetées
 PYTHONPATH=src .venv/bin/python -m unittest discover -s tests -v
 ```
 
@@ -49,6 +55,8 @@ lexicale déterministe (`HashingEmbedder`).
 
 ## Principe
 
-Le corpus de démonstration est synthétique (procédures d'une entreprise
-fictive) : aucune donnée confidentielle. Chaque choix technique et son
-résultat mesuré sont notés dans `docs/journal.md`.
+Le corpus de démonstration est synthétique (17 documents de procédures
+d'une entreprise fictive : congés, télétravail, mutuelle, sécurité…) :
+aucune donnée confidentielle. Chaque choix technique et son résultat mesuré
+sont notés dans `docs/journal.md`, et l'évaluation complète dans
+`docs/evaluation.md`.

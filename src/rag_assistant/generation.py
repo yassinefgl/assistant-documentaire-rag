@@ -119,7 +119,7 @@ class ExtractiveGenerator:
     Pour chaque passage gardé, on retient sa phrase qui partage le plus de
     mots significatifs avec la question, puis on ne garde que les phrases
     dont ce recouvrement vaut au moins la moitié du meilleur : sur le corpus
-    de démo, le seuil de refus (0,20) laisse passer des passages voisins
+    de démo, le seuil de refus d'alors (0,20, recalibré depuis) laissait passer des passages voisins
     (scores 0,397 et 0,343 pour la question congés) dont les phrases
     n'apportent rien à la réponse. Rien n'est reformulé : ce que
     l'utilisateur lit est mot pour mot dans le document cité.
