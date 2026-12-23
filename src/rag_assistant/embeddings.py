@@ -16,6 +16,7 @@ gratuit et les documents ne quittent pas la machine.
 from __future__ import annotations
 
 import hashlib
+import os
 import re
 from typing import Protocol
 
@@ -50,8 +51,14 @@ class FastEmbedEmbedder:
     chargement est paresseux pour que les tests n'aient pas à le télécharger.
     """
 
-    def __init__(self, model_name: str = DEFAULT_MODEL) -> None:
+    def __init__(
+        self, model_name: str = DEFAULT_MODEL, cache_dir: str | None = None
+    ) -> None:
         self.model_name = model_name
+        # FASTEMBED_CACHE_PATH permet de fixer le dossier du modèle :
+        # dans l'image Docker, le modèle téléchargé au build doit être
+        # retrouvé au démarrage du conteneur, pas re-téléchargé.
+        self.cache_dir = cache_dir or os.environ.get("FASTEMBED_CACHE_PATH")
         self._model = None
 
     def embed(self, texts: list[str]) -> np.ndarray:
@@ -62,7 +69,9 @@ class FastEmbedEmbedder:
                 raise ImportError(
                     "fastembed n'est pas installé : pip install -r requirements.txt"
                 ) from exc
-            self._model = TextEmbedding(model_name=self.model_name)
+            self._model = TextEmbedding(
+                model_name=self.model_name, cache_dir=self.cache_dir
+            )
         vectors = np.array(list(self._model.embed(texts)), dtype=np.float64)
         return _normalize(vectors)
 

@@ -1,62 +1,154 @@
 # Assistant documentaire d'entreprise (RAG)
 
-Projet personnel de Yassine Elfoughali, en cours de construction.
+Projet personnel de Yassine Elfoughali, construit en un sprint d'une
+semaine (17–23 décembre 2026), une brique testée par jour.
 
-Un employé pose une question en langage naturel ; l'assistant répond uniquement
-à partir des documents internes fournis, cite ses sources (document + page),
-et dit « je ne sais pas » quand la réponse n'est pas dans les documents.
+Un employé pose une question en langage naturel ; l'assistant répond
+uniquement à partir des documents internes fournis, cite ses sources
+(document + page), et dit « je ne sais pas » quand la réponse n'est pas
+dans les documents. Le corpus de démonstration est synthétique
+(17 documents de procédures d'une entreprise fictive : congés,
+télétravail, mutuelle, sécurité…) : aucune donnée réelle.
 
-## État actuel
+## Lancer la démo
 
-- [x] Étape 1 — Chargement de documents texte/Markdown et découpage en chunks
-      avec chevauchement, en gardant la source et la page de chaque chunk.
-- [x] Étape 2 — Extraction PDF avec numéros de page (pypdf), embeddings
-      multilingues en local (paraphrase-multilingual-MiniLM-L12-v2 via
-      fastembed/ONNX, 384 dimensions) et index vectoriel local (numpy,
-      similarité cosinus, sauvegarde disque).
-- [x] Étape 3 — Recherche sémantique top-k en ligne de commande
-      (`scripts/search.py`), avec rang, score cosinus, citation et extrait.
-- [x] Étape 4 — Génération de réponse avec citations et refus hors corpus
-      (`scripts/ask.py`) : le refus est décidé avant toute génération, sur
-      un seuil de score (d'abord provisoire à 0,20, calibré à 0,36 à
-      l'étape 6) ; la
-      réponse par défaut est extractive (phrases exactes des documents,
-      citées, zéro hallucination, sans clé API) et un prompt strict
-      (`build_prompt`) prépare le branchement d'un LLM sur la même interface.
-- [x] Étape 5 — API FastAPI (`POST /ask`, `GET /health`, doc interactive
-      sur `/docs`) et interface de chat servie à la racine
-      (`scripts/serve.py`) : réponse citée, passages retenus affichés avec
-      leurs scores, refus motivé (meilleur score vs seuil). L'API réutilise
-      la même chaîne que le CLI, sans logique dupliquée.
-- [x] Étape 6 — Évaluation sur 40 questions étiquetées (32 dans le corpus,
-      8 hors corpus) et calibration du seuil de refus : corpus élargi à 17
-      documents fictifs (18 chunks), hit@1 78,1 %, hit@5 100 %, MRR 0,872,
-      F1 du refus 0,545 au seuil provisoire 0,20 puis 0,769 au seuil calibré
-      0,36. Rapport complet et limites dans `docs/evaluation.md`.
-- [ ] Étape 7 — Docker Compose et déploiement.
+Avec Docker (le modèle d'embeddings et l'index sont préparés pendant le
+build, le conteneur démarre sans réseau) :
 
-## Essayer
+```bash
+docker compose up --build
+# chat : http://127.0.0.1:8000   doc API interactive : /docs
+```
+
+Sans Docker :
 
 ```bash
 python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 .venv/bin/python scripts/make_sample_pdf.py   # PDF de démo (2 pages)
 PYTHONPATH=src .venv/bin/python scripts/build_index.py
-PYTHONPATH=src .venv/bin/python scripts/search.py --k 3 "Combien de jours de congés payés ai-je par an ?"
-PYTHONPATH=src .venv/bin/python scripts/ask.py "Combien de jours de congés payés ai-je par an ?"
-PYTHONPATH=src .venv/bin/python scripts/ask.py "Quelle est la capitale du Japon ?"  # hors corpus : refus
-PYTHONPATH=src .venv/bin/python scripts/serve.py   # chat sur http://127.0.0.1:8000, doc API sur /docs
-PYTHONPATH=src .venv/bin/python scripts/evaluate.py   # métriques sur les 40 questions étiquetées
+PYTHONPATH=src .venv/bin/python scripts/serve.py   # chat sur http://127.0.0.1:8000
+```
+
+Autres entrées : `scripts/search.py` (recherche top-k avec scores),
+`scripts/ask.py` (réponse citée ou refus), `scripts/evaluate.py`
+(métriques sur les 40 questions étiquetées). Le premier lancement sans
+Docker télécharge le modèle d'embeddings (mise en cache locale) ; les
+tests n'en ont pas besoin (baseline lexicale déterministe).
+
+Transcription réelle de la démo, y compris un cas qui échoue encore :
+[`docs/demo.md`](docs/demo.md).
+
+## Architecture
+
+```
+documents (.md/.txt/.pdf)
+  → chargement par page            documents.py   (pypdf, numéros de page)
+  → chunks de 180 mots,            documents.py   (chevauchement 30 mots,
+    chevauchement, source+page                    citation gardée)
+  → embeddings multilingues        embeddings.py  (MiniLM-L12-v2, 384 dim,
+    en local                                      fastembed/ONNX)
+  → index vectoriel local          index.py       (numpy, cosinus exact,
+                                                   sauvegarde disque)
+question
+  → même modèle d'embeddings       retrieval.py   (top-k + scores)
+  → décision de refus AVANT        refusal.py     (seuil calibré 0,36)
+    génération
+  → génération citée               generation.py  (extractive par défaut ;
+                                                   prompt strict prêt pour
+                                                   brancher un LLM)
+  → API + chat                     api.py         (FastAPI, sources et
+                                                   scores affichés)
+évaluation                         evaluation.py  (40 questions étiquetées)
+```
+
+Une seule logique métier : le CLI, l'API et l'évaluation appellent la même
+chaîne (`search_chunks` → `answer_question`), rien n'est dupliqué.
+
+## Choix techniques (et pourquoi)
+
+- **Embeddings locaux multilingues** (`paraphrase-multilingual-MiniLM-L12-v2`
+  via fastembed/ONNX) plutôt qu'une API hébergée : gratuit, pas de GPU,
+  les documents ne quittent pas la machine, et une question en anglais
+  retrouve le document français. Vecteurs normalisés : la similarité
+  cosinus devient un produit scalaire.
+- **Index numpy exact** plutôt qu'une base vectorielle : à cette échelle
+  le calcul exact est instantané et transparent. pgvector/Chroma se
+  justifieraient à grande échelle, pour la persistance multi-utilisateur
+  ou les droits d'accès par document.
+- **Refus décidé avant la génération**, sur le score de recherche, avec
+  un seuil calibré sur des questions étiquetées (pas choisi au feeling).
+  Si le seuil n'est pas atteint, le générateur n'est pas appelé du tout :
+  un modèle ne peut pas halluciner une réponse qu'on ne lui demande pas.
+- **Génération extractive par défaut** : les phrases exactes des
+  documents, citées telles quelles — zéro hallucination possible, aucun
+  coût, pas de clé API ; en échange une réponse moins fluide qu'un LLM.
+  Les citations sont ajoutées par le code à partir des passages
+  réellement utilisés, pas écrites par le générateur. `build_prompt`
+  prépare le branchement d'un LLM sur la même interface, avec un prompt
+  strict ; le choix du fournisseur (API hébergée vs modèle local) est
+  une décision coût/confidentialité explicite, pas encore prise.
+- **Transparence** : l'API expose `refused`, `best_score` et `threshold`,
+  et l'interface affiche les passages retenus avec leurs scores. En cas
+  de refus, les sources sont vides, pour ne pas laisser croire que des
+  passages hors sujet fondent la réponse.
+- **Docker** : image `python:3.12-slim`, utilisateur non-root, modèle et
+  index embarqués au build (démarrage rapide, hors ligne ; image plus
+  lourde en échange). Pour un vrai déploiement on séparerait image
+  applicative légère et modèle/index en volume.
+
+## Résultats mesurés (étape 6, 2026-12-22)
+
+40 questions étiquetées (32 dans le corpus dont 1 en anglais, 8 hors
+corpus dont des pièges proches du sujet), corpus de 18 chunks, top-5.
+Rapport complet : [`docs/evaluation.md`](docs/evaluation.md).
+
+- Recherche : **hit@1 78,1 %**, **hit@5 100 %**, **MRR 0,872** — le bon
+  document est toujours dans les 5 premiers, pas toujours premier.
+- Refus hors corpus : F1 0,545 au seuil provisoire 0,20, puis **0,769 au
+  seuil calibré 0,36** (3 réponses à tort restantes, 0 refus à tort).
+- Réponses contenant les termes attendus : 90,6 % au seuil 0,20,
+  84,4 % au seuil calibré (le même seuil filtre aussi le contexte du
+  générateur) ; citations sur le bon document : 96,9 %.
+
+## Limites honnêtes
+
+- Le seuil est calibré sur le même jeu qui le mesure : le F1 calibré est
+  optimiste, et la marge est mince (0,351 hors corpus vs 0,364 valide).
+  Suite : jeu plus grand issu de vraies questions, jeu de test jamais
+  touché pendant la calibration.
+- Un seuil sur le score seul ne distingue pas « proche du sujet » de
+  « la réponse est dans le document » : « congés pour mon mariage »
+  (0,548) reçoit une réponse citée mais à côté. Il faudrait un contrôle
+  de répondabilité au-delà du score.
+- Génération extractive : fidèle mais parfois maladroite (phrase voisine
+  incluse, pas de reformulation ni de synthèse multi-documents).
+- PDF scannés sans texte : pages vides, il faudrait de l'OCR (hors MVP).
+  Pas de gestion des droits d'accès par document, pas d'authentification.
+- Corpus de démo petit et fictif : les métriques montrent que la chaîne
+  fonctionne et où elle casse, pas une performance en production.
+
+## Étapes du sprint
+
+- [x] Étape 1 — Chargement texte/Markdown, chunking avec chevauchement.
+- [x] Étape 2 — Extraction PDF avec pages, embeddings multilingues, index local.
+- [x] Étape 3 — Recherche sémantique top-k en CLI, avec scores.
+- [x] Étape 4 — Réponse citée, refus hors corpus avant génération.
+- [x] Étape 5 — API FastAPI et interface de chat, sources affichées.
+- [x] Étape 6 — Évaluation sur 40 questions, calibration du seuil.
+- [x] Étape 7 — Docker Compose, README final, démo documentée.
+
+Chaque étape, ses mesures et ce qu'il faut savoir défendre en entretien
+sont notés dans [`docs/journal.md`](docs/journal.md). 53 tests unitaires,
+verts, sans téléchargement de modèle :
+
+```bash
 PYTHONPATH=src .venv/bin/python -m unittest discover -s tests -v
 ```
 
-Le premier lancement télécharge le modèle d'embeddings (mise en cache
-locale). Les tests, eux, n'en ont pas besoin : ils utilisent une baseline
-lexicale déterministe (`HashingEmbedder`).
+## Suite possible (à mesurer, pas à supposer)
 
-## Principe
-
-Le corpus de démonstration est synthétique (17 documents de procédures
-d'une entreprise fictive : congés, télétravail, mutuelle, sécurité…) :
-aucune donnée confidentielle. Chaque choix technique et son résultat mesuré
-sont notés dans `docs/journal.md`, et l'évaluation complète dans
-`docs/evaluation.md`.
+Recherche hybride BM25 + sémantique et reranking, découplage du seuil de
+refus et du filtrage du contexte, fine-tuning des embeddings sur des
+paires question/document, branchement d'un LLM sur `build_prompt`,
+contrôle de répondabilité pour les pièges proches du sujet. Chaque
+amélioration se juge sur le jeu d'évaluation, avant/après.

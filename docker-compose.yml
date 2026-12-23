@@ -1,0 +1,10 @@
+# Lancement en une commande :  docker compose up --build
+# Puis ouvrir http://127.0.0.1:8000 (chat) ou /docs (doc API interactive).
+services:
+  rag-assistant:
+    build: .
+    ports:
+      - "127.0.0.1:8000:8000"
+    # Pas de volume : le corpus de démo et son index sont dans l'image.
+    # Pour indexer d'autres documents, reconstruire l'image ou monter un
+    # dossier sur /app/data/sample puis relancer build_index.py.

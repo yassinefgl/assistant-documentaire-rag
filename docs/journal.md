@@ -250,3 +250,49 @@ sur le jeu de test est un chiffre optimiste à annoncer comme tel.
 
 Prochaine étape : Docker Compose, README final (architecture, choix,
 métriques, limites), démo.
+
+## 2026-12-23 — Étape 7 : Docker Compose, README final, démo
+
+- `Dockerfile` (`python:3.12-slim`, utilisateur non-root) et
+  `docker-compose.yml` : `docker compose up --build`, chat sur
+  http://127.0.0.1:8000. Choix assumé : le modèle d'embeddings et
+  l'index du corpus de démo sont préparés pendant le build et embarqués
+  dans l'image — démarrage rapide et hors ligne, image plus lourde en
+  échange. Pour un vrai déploiement, on séparerait image applicative
+  légère et modèle/index en volume. Le serveur écoute sur 0.0.0.0 dans
+  le conteneur (sinon le port publié ne l'atteint pas) ; Compose ne
+  publie que sur 127.0.0.1.
+- `FASTEMBED_CACHE_PATH` : `FastEmbedEmbedder` accepte maintenant un
+  `cache_dir` (ou la variable d'environnement), pour que le modèle
+  téléchargé au build dans `/app/.model-cache` soit retrouvé au
+  démarrage au lieu d'être re-téléchargé. `.dockerignore` exclut
+  `.venv`, l'index local et le PDF régénéré.
+- Honnêteté de validation : Docker n'est pas installé sur la machine de
+  développement de ce sprint, l'image n'a donc pas été construite ici.
+  Ce qui a été vérifié : le YAML de Compose se parse, les 53 tests
+  passent, et le comportement du conteneur a été simulé en local
+  (même commande de serveur, mêmes requêtes) pour la démo. Le premier
+  `docker compose up --build` reste à confirmer sur une machine avec
+  Docker.
+- `docs/demo.md` : transcription réelle du 2026-12-23 — réponse citée
+  congés (score 0,717), plafond repas d'affaires cité depuis le PDF
+  p. 2 (0,411, avec une phrase voisine en trop, limite extractive
+  visible), refus capitale du Japon (0,135 < 0,36, sources vides), et
+  le cas qui échoue encore : « congés pour mon mariage » (0,548)
+  répond à côté, comme mesuré à l'étape 6.
+- README final : architecture, choix et leurs raisons, métriques de
+  l'étape 6, limites honnêtes, lancement Docker et sans Docker, suite
+  possible à mesurer. Le sprint d'une semaine est terminé : les 7
+  briques sont codées et testées.
+- Tests : 3 nouveaux (cache modèle depuis l'environnement, paramètre
+  explicite prioritaire, défaut), 53 au total, verts.
+
+À défendre en entretien : pourquoi embarquer modèle et index dans
+l'image pour une démo mais pas en production, pourquoi écouter sur
+0.0.0.0 dans le conteneur tout en ne publiant que sur 127.0.0.1, et
+pourquoi montrer dans la démo un cas qui échoue encore plutôt que
+seulement les cas qui marchent.
+
+Suite : seulement si Yassine le demande — améliorations mesurées
+(hybride BM25, reranking, découplage des seuils, fine-tuning
+d'embeddings), chacune jugée avant/après sur le jeu d'évaluation.
