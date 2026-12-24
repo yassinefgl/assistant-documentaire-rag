@@ -1,7 +1,9 @@
 # Assistant documentaire d'entreprise (RAG)
 
 Projet personnel de Yassine Elfoughali, construit en un sprint d'une
-semaine (17–23 décembre 2026), une brique testée par jour.
+semaine (17–23 décembre 2026), une brique testée par jour, puis amélioré
+en « phase 2 » : chaque amélioration est jugée avant/après sur le jeu
+d'évaluation, chiffres mesurés uniquement.
 
 Un employé pose une question en langage naturel ; l'assistant répond
 uniquement à partir des documents internes fournis, cite ses sources
@@ -50,8 +52,11 @@ documents (.md/.txt/.pdf)
   → index vectoriel local          index.py       (numpy, cosinus exact,
                                                    sauvegarde disque)
 question
-  → même modèle d'embeddings       retrieval.py   (top-k + scores)
-  → décision de refus AVANT        refusal.py     (seuil calibré 0,36)
+  → recherche hybride top-k        retrieval.py   (sémantique cosinus +
+                                                   lexical BM25, fusionnés
+                                                   par Reciprocal Rank Fusion)
+  → décision de refus AVANT        refusal.py     (seuil calibré 0,36,
+    génération                                    sur le score cosinus)
     génération
   → génération citée               generation.py  (extractive par défaut ;
                                                    prompt strict prêt pour
@@ -75,6 +80,15 @@ chaîne (`search_chunks` → `answer_question`), rien n'est dupliqué.
   le calcul exact est instantané et transparent. pgvector/Chroma se
   justifieraient à grande échelle, pour la persistance multi-utilisateur
   ou les droits d'accès par document.
+- **Recherche hybride BM25 + sémantique** (phase 2) : les embeddings
+  comprennent les reformulations mais peuvent classer devant un passage
+  proche du sujet sans le terme exact ; BM25 (`bm25.py`, implémenté à la
+  main : rareté des mots, saturation des occurrences, normalisation par
+  la longueur) ne comprend rien mais ne rate aucun sigle, nom propre ou
+  montant. Les deux classements sont fusionnés par Reciprocal Rank
+  Fusion (rangs, pas scores : un cosinus et un score BM25 ne sont pas
+  comparables, et RRF n'a aucun poids à régler). Le seuil de refus
+  continue de comparer le score cosinus, seul score calibré.
 - **Refus décidé avant la génération**, sur le score de recherche, avec
   un seuil calibré sur des questions étiquetées (pas choisi au feeling).
   Si le seuil n'est pas atteint, le générateur n'est pas appelé du tout :
@@ -96,19 +110,33 @@ chaîne (`search_chunks` → `answer_question`), rien n'est dupliqué.
   lourde en échange). Pour un vrai déploiement on séparerait image
   applicative légère et modèle/index en volume.
 
-## Résultats mesurés (étape 6, 2026-12-22)
+## Résultats mesurés (phase 2, étape 1, 2026-12-24)
 
 40 questions étiquetées (32 dans le corpus dont 1 en anglais, 8 hors
-corpus dont des pièges proches du sujet), corpus de 18 chunks, top-5.
-Rapport complet : [`docs/evaluation.md`](docs/evaluation.md).
+corpus dont des pièges proches du sujet), corpus de 18 chunks, top-5,
+seuil de refus 0,36 dans les deux cas. Rapport complet :
+[`docs/evaluation.md`](docs/evaluation.md).
 
-- Recherche : **hit@1 78,1 %**, **hit@5 100 %**, **MRR 0,872** — le bon
-  document est toujours dans les 5 premiers, pas toujours premier.
-- Refus hors corpus : F1 0,545 au seuil provisoire 0,20, puis **0,769 au
-  seuil calibré 0,36** (3 réponses à tort restantes, 0 refus à tort).
-- Réponses contenant les termes attendus : 90,6 % au seuil 0,20,
-  84,4 % au seuil calibré (le même seuil filtre aussi le contexte du
-  générateur) ; citations sur le bon document : 96,9 %.
+| Classement | hit@1 | hit@5 | MRR | F1 refus | Réponses exactes | Citations exactes |
+|---|---|---|---|---|---|---|
+| Sémantique seule | 78,1 % | 100 % | 0,872 | 0,769 | 84,4 % | 90,6 % |
+| Hybride BM25 + sémantique | 78,1 % | 100 % | **0,883** | 0,769 | 84,4 % | 90,6 % |
+
+Lecture honnête : sur ce petit jeu, le gain est faible — MRR +0,011,
+hit@1 inchangé (3 questions mieux classées, dont « avance avant un
+déplacement professionnel » du rang 3 au rang 1 grâce aux mots exacts ;
+2 questions dégradées du rang 1 au rang 2, où des mots communs tirent
+un autre document devant). Aucune métrique ne baisse, le refus est
+inchangé, et les cas que BM25 protège en production (sigles, montants,
+noms propres exacts) sont peu représentés dans ces 40 questions.
+Régler un poids de fusion sur ce jeu serait du sur-apprentissage :
+l'hybride est gardé tel quel, à rejuger sur le jeu élargi de la phase 2.
+
+Historique (étape 6, 2026-12-22) : refus F1 0,545 au seuil provisoire
+0,20, puis 0,769 au seuil calibré 0,36 (3 réponses à tort restantes,
+0 refus à tort) ; réponses exactes 90,6 % au seuil 0,20 contre 84,4 %
+au seuil calibré, car le même seuil filtre aussi le contexte du
+générateur.
 
 ## Limites honnêtes
 
@@ -126,6 +154,12 @@ Rapport complet : [`docs/evaluation.md`](docs/evaluation.md).
   Pas de gestion des droits d'accès par document, pas d'authentification.
 - Corpus de démo petit et fictif : les métriques montrent que la chaîne
   fonctionne et où elle casse, pas une performance en production.
+- BM25 maison : normalisation légère (accents, casse, pluriel simple),
+  pas de vrai stemmer (« remboursement » ≠ « remboursé »), aucune aide
+  pour une question en anglais sur un corpus français (le bon document
+  y reste 4e, porté par la seule sémantique). L'index BM25 est
+  reconstruit à chaque question : instantané sur 18 chunks, à
+  précalculer à l'indexation à grande échelle.
 
 ## Étapes du sprint
 
@@ -137,8 +171,17 @@ Rapport complet : [`docs/evaluation.md`](docs/evaluation.md).
 - [x] Étape 6 — Évaluation sur 40 questions, calibration du seuil.
 - [x] Étape 7 — Docker Compose, README final, démo documentée.
 
+Phase 2 (améliorations mesurées, une brique par jour) :
+
+- [x] Étape 1 — Recherche hybride BM25 + sémantique (fusion RRF),
+  comparée avant/après sur les 40 questions (MRR 0,872 → 0,883).
+- [ ] Étape 2 — Qualité du refus et du contexte (découplage des seuils,
+  contrôle de répondabilité pour les pièges proches du sujet).
+- [ ] Étape 3 — Évaluation plus solide (jeu élargi, calibration et
+  mesure séparées).
+
 Chaque étape, ses mesures et ce qu'il faut savoir défendre en entretien
-sont notés dans [`docs/journal.md`](docs/journal.md). 53 tests unitaires,
+sont notés dans [`docs/journal.md`](docs/journal.md). 62 tests unitaires,
 verts, sans téléchargement de modèle :
 
 ```bash
@@ -147,8 +190,10 @@ PYTHONPATH=src .venv/bin/python -m unittest discover -s tests -v
 
 ## Suite possible (à mesurer, pas à supposer)
 
-Recherche hybride BM25 + sémantique et reranking, découplage du seuil de
-refus et du filtrage du contexte, fine-tuning des embeddings sur des
-paires question/document, branchement d'un LLM sur `build_prompt`,
-contrôle de répondabilité pour les pièges proches du sujet. Chaque
-amélioration se juge sur le jeu d'évaluation, avant/après.
+Découplage du seuil de refus et du filtrage du contexte, contrôle de
+répondabilité pour les pièges proches du sujet, évaluation sur un jeu
+élargi avec calibration et mesure séparées, puis — seulement après
+choix explicite — fine-tuning des embeddings sur des paires
+question/document, agent IA réutilisant la brique RAG, ou dashboard
+Power BI. Branchement d'un LLM sur `build_prompt` reste possible.
+Chaque amélioration se juge sur le jeu d'évaluation, avant/après.

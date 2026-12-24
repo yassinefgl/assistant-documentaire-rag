@@ -135,11 +135,17 @@ def evaluate(
     cases: list[EvalCase],
     k: int = 5,
     threshold: float = DEFAULT_REFUSAL_THRESHOLD,
+    hybrid: bool = True,
 ) -> tuple[Metrics, list[CaseResult]]:
-    """Fait tourner la vraie chaîne (recherche + refus + génération) sur le jeu."""
+    """Fait tourner la vraie chaîne (recherche + refus + génération) sur le jeu.
+
+    `hybrid=False` évalue le classement sémantique seul, au même seuil :
+    c'est la mesure « avant » qui permet de juger la recherche hybride
+    (phase 2) au lieu de la supposer meilleure.
+    """
     results: list[CaseResult] = []
     for case in cases:
-        found = search_chunks(index, embedder, case.question, k=k)
+        found = search_chunks(index, embedder, case.question, k=k, hybrid=hybrid)
         answer = answer_question(case.question, found, threshold=threshold)
         rank = None
         if case.in_corpus:
@@ -288,15 +294,23 @@ def format_report(
     calibrated_threshold: float,
     calibrated_metrics: Metrics,
     corpus_chunks: int,
+    baseline_metrics: Metrics | None = None,
 ) -> str:
-    """Rapport Markdown : chiffres, méthode, limites, détail par question."""
+    """Rapport Markdown : chiffres, méthode, limites, détail par question.
+
+    `baseline_metrics`, quand il est fourni, est la même évaluation en
+    classement sémantique seul au même seuil : le rapport montre alors
+    l'avant/après de la recherche hybride au lieu d'un chiffre isolé.
+    """
     lines = [
         "# Rapport d'évaluation",
         "",
         f"Jeu : {metrics.n_questions} questions étiquetées "
         f"({metrics.n_in_corpus} dans le corpus, {metrics.n_out_of_corpus} hors "
         f"corpus), corpus de démonstration de {corpus_chunks} chunks, "
-        f"recherche top-{k}, embeddings multilingues locaux, génération extractive.",
+        f"recherche hybride BM25 + sémantique (fusion RRF) top-{k}, "
+        "embeddings multilingues locaux, génération extractive. Le seuil "
+        "de refus compare toujours le score cosinus, pas le score de fusion.",
         "",
         "## Résultats au seuil évalué "
         f"({metrics.threshold:.2f}".replace(".", ",") + ")",
@@ -312,6 +326,35 @@ def format_report(
         f"{_pct(metrics.answer_accuracy)} ; citations sur le bon document : "
         f"{_pct(metrics.citation_accuracy)}",
         "",
+    ]
+    if baseline_metrics is not None:
+        lines += [
+            "## Avant/après : sémantique seule contre hybride (même seuil)",
+            "",
+            "| Classement | hit@1 | hit@"
+            f"{k} | MRR | F1 refus | Réponses exactes | Citations exactes |",
+            "|---|---|---|---|---|---|---|",
+            f"| Sémantique seule | {_pct(baseline_metrics.hit_at_1)} | "
+            f"{_pct(baseline_metrics.hit_at_k)} | "
+            f"{baseline_metrics.mrr:.3f}".replace(".", ",")
+            + f" | {baseline_metrics.refusal_f1:.3f}".replace(".", ",")
+            + f" | {_pct(baseline_metrics.answer_accuracy)} | "
+            f"{_pct(baseline_metrics.citation_accuracy)} |",
+            f"| Hybride BM25 + sémantique | {_pct(metrics.hit_at_1)} | "
+            f"{_pct(metrics.hit_at_k)} | "
+            f"{metrics.mrr:.3f}".replace(".", ",")
+            + f" | {metrics.refusal_f1:.3f}".replace(".", ",")
+            + f" | {_pct(metrics.answer_accuracy)} | "
+            f"{_pct(metrics.citation_accuracy)} |",
+            "",
+            "Même jeu, même seuil de refus sur le score cosinus : seule la "
+            "façon de classer les passages change. Sur 32 questions valides, "
+            "une question vaut environ 3 points de hit@1 : les écarts d'une "
+            "ou deux questions sont à lire comme tels, pas comme une preuve "
+            "générale.",
+            "",
+        ]
+    lines += [
         "## Calibration du seuil de refus",
         "",
         f"Seuil maximisant le F1 du refus sur ce jeu : "

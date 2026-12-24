@@ -24,7 +24,13 @@ from .documents import Chunk
 @dataclass(frozen=True)
 class SearchResult:
     chunk: Chunk
-    score: float  # similarité cosinus avec la question, entre -1 et 1
+    # Similarité cosinus avec la question, entre -1 et 1. C'est CE score
+    # que le seuil de refus calibré (refusal.py) compare, même quand le
+    # classement est hybride : les deux champs ci-dessous servent au
+    # classement et à la transparence, pas à la décision de refus.
+    score: float
+    bm25_score: float | None = None  # score lexical, None si non hybride
+    fused_score: float | None = None  # score RRF du classement hybride
 
 
 class VectorIndex:
@@ -40,6 +46,15 @@ class VectorIndex:
     @property
     def dim(self) -> int | None:
         return None if self._vectors is None else self._vectors.shape[1]
+
+    @property
+    def chunks(self) -> tuple[Chunk, ...]:
+        """Les chunks indexés, dans l'ordre des lignes de la matrice.
+
+        La recherche hybride (retrieval.py) en a besoin pour construire
+        l'index BM25 sur exactement les mêmes chunks, alignés par position.
+        """
+        return tuple(self._chunks)
 
     def add(self, chunks: list[Chunk], vectors: np.ndarray) -> None:
         """Ajoute des chunks et leurs vecteurs (un vecteur par chunk)."""

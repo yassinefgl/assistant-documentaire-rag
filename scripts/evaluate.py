@@ -8,6 +8,10 @@ Reconstruit l'index en mémoire depuis data/sample/ (même corpus que
 build_index.py, pour ne jamais évaluer un index périmé), fait tourner la
 vraie chaîne sur data/eval/questions.jsonl, affiche les métriques au seuil
 par défaut puis au seuil calibré, et écrit le rapport Markdown si demandé.
+
+Depuis la phase 2 (recherche hybride BM25 + sémantique), le classement
+sémantique seul est aussi évalué au même seuil : c'est la mesure « avant »
+qui permet de juger l'hybride au lieu de le supposer meilleur.
 """
 
 from __future__ import annotations
@@ -58,6 +62,9 @@ def main() -> None:
     index = build_index(embedder)
     print(f"Corpus : {len(index)} chunks, jeu : {len(cases)} questions")
 
+    baseline_metrics, _ = evaluate(
+        index, embedder, cases, k=args.k, threshold=args.threshold, hybrid=False
+    )
     metrics, results = evaluate(
         index, embedder, cases, k=args.k, threshold=args.threshold
     )
@@ -67,8 +74,11 @@ def main() -> None:
     )
 
     for label, m in (
-        (f"seuil évalué {metrics.threshold:.3f}", metrics),
-        (f"seuil calibré {calibrated_metrics.threshold:.3f}", calibrated_metrics),
+        (f"sémantique seule, seuil {baseline_metrics.threshold:.3f}",
+         baseline_metrics),
+        (f"hybride, seuil évalué {metrics.threshold:.3f}", metrics),
+        (f"hybride, seuil calibré {calibrated_metrics.threshold:.3f}",
+         calibrated_metrics),
     ):
         print(
             f"[{label}] hit@1 {m.hit_at_1:.3f}  hit@{args.k} {m.hit_at_k:.3f}  "
@@ -90,7 +100,8 @@ def main() -> None:
 
     if args.output:
         report = format_report(
-            metrics, results, args.k, calibrated, calibrated_metrics, len(index)
+            metrics, results, args.k, calibrated, calibrated_metrics, len(index),
+            baseline_metrics=baseline_metrics,
         )
         args.output.parent.mkdir(parents=True, exist_ok=True)
         args.output.write_text(report, encoding="utf-8")

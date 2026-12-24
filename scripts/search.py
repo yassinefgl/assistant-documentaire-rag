@@ -1,4 +1,4 @@
-"""Recherche sémantique top-k en ligne de commande, avec scores.
+"""Recherche hybride top-k en ligne de commande, avec scores.
 
 Usage :
     PYTHONPATH=src python3 scripts/build_index.py   # une fois, pour l'index
@@ -6,8 +6,11 @@ Usage :
     PYTHONPATH=src python3 scripts/search.py --k 2 "plafond repas d'affaires"
 
 Charge l'index sauvegardé dans data/index/, embedde la question avec le
-même modèle multilingue que les documents, et affiche les k passages les
-plus proches : rang, score cosinus, citation [document, p. X], extrait.
+même modèle multilingue que les documents, fusionne le classement
+sémantique avec le classement lexical BM25 (phase 2, fusion RRF), et
+affiche les k passages les mieux classés : rang, score cosinus (celui du
+seuil de refus), scores BM25 et de fusion, citation, extrait.
+`--no-hybrid` redonne le classement sémantique seul, pour comparer.
 """
 
 from __future__ import annotations
@@ -38,6 +41,11 @@ def main(argv: list[str] | None = None, embedder: Embedder | None = None) -> int
         default=DEFAULT_INDEX_DIR,
         help="dossier de l'index sauvegardé (défaut : data/index/)",
     )
+    parser.add_argument(
+        "--no-hybrid",
+        action="store_true",
+        help="classement sémantique seul, sans BM25 (comparaison avant/après)",
+    )
     args = parser.parse_args(argv)
 
     if not (args.index_dir / "chunks.json").exists():
@@ -52,7 +60,8 @@ def main(argv: list[str] | None = None, embedder: Embedder | None = None) -> int
     # L'embedder est injectable pour les tests (baseline lexicale, sans
     # télécharger le modèle) ; en usage réel, c'est le modèle multilingue.
     results = search_chunks(
-        index, embedder or FastEmbedEmbedder(), " ".join(args.question), k=args.k
+        index, embedder or FastEmbedEmbedder(), " ".join(args.question),
+        k=args.k, hybrid=not args.no_hybrid,
     )
     print(format_results(results))
     return 0

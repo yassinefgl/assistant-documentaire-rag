@@ -296,3 +296,77 @@ seulement les cas qui marchent.
 Suite : seulement si Yassine le demande — améliorations mesurées
 (hybride BM25, reranking, découplage des seuils, fine-tuning
 d'embeddings), chacune jugée avant/après sur le jeu d'évaluation.
+
+## 2026-12-24 — Phase 2, étape 1 : recherche hybride BM25 + sémantique
+
+- Objectif de la phase 2 : chaque amélioration est jugée avant/après sur
+  le jeu de 40 questions, chiffres mesurés uniquement. Première brique :
+  ajouter le lexical (mots exacts) à côté du sémantique (sens), comme
+  dans les systèmes RAG en production.
+- `bm25.py`, implémenté à la main et lisible : score par mot =
+  rareté dans le corpus (IDF) × occurrences saturées (k1 = 1,5 : passer
+  de 1 à 2 occurrences compte, de 10 à 11 presque pas) × normalisation
+  par la longueur du chunk (b = 0,75). Valeurs standard de la
+  littérature, pas réglées sur notre jeu. Normalisation légère des mots
+  (minuscules, accents retirés, pluriel simple replié, mots-outils
+  écartés, chiffres gardés) ; ce n'est pas un stemmer : « remboursement »
+  et « remboursé » restent distincts, c'est la partie sémantique qui
+  couvre ce cas.
+- Fusion dans `retrieval.py` par Reciprocal Rank Fusion : chaque
+  classement (cosinus, BM25) donne 1 / (60 + rang), on additionne.
+  Fusionner des rangs plutôt que des scores, parce qu'un cosinus
+  (entre -1 et 1) et un score BM25 (sans borne) ne sont pas comparables
+  et qu'un poids de mélange serait un paramètre de plus à calibrer.
+  Seuls les chunks contenant un mot de la question reçoivent le crédit
+  lexical. `search_chunks(hybrid=False)` garde le classement sémantique
+  seul, pour la mesure avant/après (`scripts/evaluate.py` évalue les
+  deux au même seuil, `scripts/search.py --no-hybrid` pour comparer à
+  la main).
+- Décision clé : le seuil de refus compare toujours le score *cosinus*,
+  pas le score de fusion. Le classement change, la décision de refus
+  garde sa base calibrée à l'étape 6 (0,36) ; un score RRF n'a pas
+  d'échelle interprétable et aucun seuil n'a été calibré dessus.
+  `SearchResult` expose `bm25_score` et `fused_score` en plus du
+  cosinus, pour la transparence (CLI : les trois scores affichés).
+- Mesuré le 2026-12-24, même jeu, même seuil 0,36, corpus fictif de
+  18 chunks : hit@1 78,1 % → 78,1 %, hit@5 100 % → 100 %,
+  MRR 0,872 → 0,883, F1 du refus 0,769 → 0,769, réponses exactes
+  84,4 % → 84,4 %, citations exactes 90,6 % → 90,6 %. Rapport :
+  `docs/evaluation.md`, section avant/après.
+- Lecture honnête : gain faible, pas un triomphe. Trois questions mieux
+  classées — « avance avant un déplacement professionnel » rang 3 → 1
+  (les mots exacts « avance » et « déplacement », BM25 7,97, alors que
+  la sémantique préférait la mobilité interne), budget formation 3 → 2,
+  incident bloquant 2 → 1 — et deux dégradées du rang 1 au rang 2
+  (heures par semaine, prévenir en cas de maladie : des mots communs
+  comme « heures » ou « heure » tirent un autre document devant).
+  La question en anglais reste rang 4 : BM25 ne peut rien pour elle sur
+  un corpus français. Le piège « congés pour mon mariage » répond
+  toujours à côté (0,548) : c'est l'étape 2, pas celle-ci.
+- Choix gardé, et pourquoi : aucune métrique ne baisse, le refus est
+  inchangé, et les cas que BM25 protège en production (sigles, montants,
+  noms propres écrits tels quels) sont peu représentés dans ces
+  40 questions, surtout des reformulations. Régler un poids de fusion
+  pour gagner une question sur 32 serait du sur-apprentissage sur le
+  jeu de mesure ; on garde RRF standard et on rejugera sur le jeu
+  élargi de l'étape 3. Limite assumée : l'index BM25 est reconstruit à
+  chaque question (instantané sur 18 chunks ; à grande échelle, à
+  précalculer à l'indexation, et ne fusionner que les premiers
+  candidats de chaque méthode).
+- Tests : 9 nouveaux (tokenisation, mot rare contre mot partout,
+  saturation des occurrences, chunk court avantagé, aucun mot commun =
+  aucun crédit, corpus vide/paramètres invalides, les mots exacts
+  corrigent un classement sémantique trompeur, le refus reste sur le
+  cosinus), 62 au total, verts.
+
+À défendre en entretien : pourquoi hybride (la sémantique comprend les
+reformulations, le lexical ne rate pas les termes exacts ; chacun
+couvre l'angle mort de l'autre), ce que BM25 pondère (rareté,
+saturation, longueur), pourquoi fusionner des rangs plutôt que des
+scores, pourquoi le seuil de refus reste sur le cosinus, et comment
+annoncer un gain faible mesuré sans le survendre.
+
+Prochaine étape (phase 2, étape 2) : qualité du refus et du contexte —
+découpler le seuil de refus du filtrage des passages donnés au
+générateur, et/ou contrôle de répondabilité pour les pièges proches
+du sujet, mesuré avant/après.
