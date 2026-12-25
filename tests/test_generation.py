@@ -67,7 +67,7 @@ class TestAnswerQuestion(unittest.TestCase):
         self.assertEqual(answer.citations, ())
         self.assertEqual(generator.calls, [])
 
-    def test_generator_only_sees_passages_above_threshold(self):
+    def test_generator_only_sees_passages_above_context_threshold(self):
         generator = _RecordingGenerator()
         kept = _result(0.373, source="frais.pdf", page=2)
         dropped = _result(0.162, source="conges.md", page=1)
@@ -83,6 +83,22 @@ class TestAnswerQuestion(unittest.TestCase):
         self.assertEqual(answer.citations, ("[frais.pdf, p. 2]",))
         self.assertIn("Sources : [frais.pdf, p. 2]", answer.text)
         self.assertNotIn("[conges.md, p. 1]", answer.text)
+
+    def test_generator_sees_context_passage_below_refusal_threshold(self):
+        # Découplage phase 2 : 0,254 < seuil de refus 0,36, mais le refus
+        # est passé par le premier passage, donc le générateur voit aussi
+        # le second (c'est lui qui contient la réponse, cas mutuelle).
+        generator = _RecordingGenerator()
+        first = _result(0.364, source="parentalite.md", page=1)
+        second = _result(0.254, source="mutuelle.md", page=1)
+        answer = answer_question(
+            "Puis-je ajouter mon conjoint à la mutuelle ?",
+            [first, second],
+            generator=generator,
+        )
+        self.assertFalse(answer.refused)
+        self.assertEqual(generator.calls[0][1], [first, second])
+        self.assertEqual(answer.context_threshold, 0.20)
 
     def test_empty_question_is_rejected(self):
         with self.assertRaises(ValueError):

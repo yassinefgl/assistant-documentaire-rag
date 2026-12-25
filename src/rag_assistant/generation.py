@@ -3,12 +3,14 @@
 Étape 4 du projet. L'ordre des opérations est le point important :
 
 1. On décide d'abord si on a le droit de répondre (`refusal.py`, seuil de
-   score). Si aucun passage n'atteint le seuil, on refuse *sans appeler le
-   générateur* : un modèle ne peut pas halluciner une réponse qu'on ne lui
-   demande pas.
-2. Si on répond, le générateur ne reçoit que les passages gardés (au-dessus
-   du seuil), jamais tout le top-k : les passages hors sujet sont une source
-   d'hallucinations.
+   refus sur le meilleur score). Si aucun passage n'atteint ce seuil, on
+   refuse *sans appeler le générateur* : un modèle ne peut pas halluciner
+   une réponse qu'on ne lui demande pas.
+2. Si on répond, le générateur reçoit les passages au-dessus du seuil de
+   *contexte*, plus bas que le seuil de refus (découplage mesuré en
+   phase 2, étape 2 : le bon document classé 2e sous 0,36 ne doit pas
+   être écarté), jamais tout le top-k sans filtre : les passages hors
+   sujet sont une source d'hallucinations.
 3. Les citations sont ajoutées par le code, à partir des passages que le
    générateur déclare avoir utilisés, pas écrites par le générateur lui-même :
    une citation inventée par un modèle serait pire qu'aucune citation.
@@ -32,7 +34,12 @@ from dataclasses import dataclass
 from typing import Protocol, Sequence
 
 from .index import SearchResult
-from .refusal import DEFAULT_REFUSAL_THRESHOLD, REFUSAL_MESSAGE, decide_refusal
+from .refusal import (
+    DEFAULT_CONTEXT_THRESHOLD,
+    DEFAULT_REFUSAL_THRESHOLD,
+    REFUSAL_MESSAGE,
+    decide_refusal,
+)
 
 
 @dataclass(frozen=True)
@@ -43,7 +50,8 @@ class Answer:
     citations: tuple[str, ...]  # ex. ("[politique-conges.md, p. 1]",)
     refused: bool
     best_score: float | None  # meilleur score cosinus, None si aucun résultat
-    threshold: float
+    threshold: float  # seuil de refus appliqué
+    context_threshold: float  # seuil de contexte effectivement appliqué
 
 
 @dataclass(frozen=True)
@@ -66,7 +74,7 @@ class Generator(Protocol):
 def build_prompt(question: str, results: Sequence[SearchResult]) -> str:
     """Prompt strict pour un futur LLM : passages seuls, citations obligatoires.
 
-    Seuls les passages gardés par le seuil sont inclus. L'instruction de
+    Seuls les passages gardés par le seuil de contexte sont inclus. L'instruction de
     refus est une deuxième ligne de défense : le refus principal est déjà
     décidé avant, sur le score (`refusal.py`), sans faire confiance au modèle.
     """
@@ -149,7 +157,7 @@ class ExtractiveGenerator:
             return Generation(text="", used_results=())
         best_overlap = max(overlap for overlap, _, _ in candidates)
         # Au moins un mot commun, et au moins la moitié du meilleur score :
-        # écarte les passages voisins gardés par le seuil mais hors sujet.
+        # écarte les passages voisins gardés par le seuil de contexte mais hors sujet.
         minimum = max(1, (best_overlap + 1) // 2)
         chosen = [c for c in candidates if c[0] >= minimum][: self.max_sentences]
         if not chosen:  # question sans mot commun avec les passages
@@ -168,18 +176,23 @@ def answer_question(
     results: list[SearchResult],
     generator: Generator | None = None,
     threshold: float = DEFAULT_REFUSAL_THRESHOLD,
+    context_threshold: float = DEFAULT_CONTEXT_THRESHOLD,
 ) -> Answer:
     """Répond à partir des résultats de recherche, ou refuse hors corpus.
 
-    Le refus est décidé avant toute génération, et le générateur ne voit que
-    les passages au-dessus du seuil. Les citations finales sont déduites des
-    passages gardés et ajoutées par le code (voir docstring du module).
+    Le refus est décidé avant toute génération (seuil de refus sur le
+    meilleur score), et le générateur ne voit que les passages au-dessus
+    du seuil de contexte, plus bas. Les citations finales sont déduites
+    des passages utilisés et ajoutées par le code (voir docstring du
+    module).
     """
     question = question.strip()
     if not question:
         raise ValueError("La question ne doit pas être vide")
 
-    decision = decide_refusal(results, threshold=threshold)
+    decision = decide_refusal(
+        results, threshold=threshold, context_threshold=context_threshold
+    )
     if not decision.should_answer:
         return Answer(
             text=REFUSAL_MESSAGE,
@@ -187,6 +200,7 @@ def answer_question(
             refused=True,
             best_score=decision.best_score,
             threshold=threshold,
+            context_threshold=decision.context_threshold,
         )
 
     kept = decision.kept_results
@@ -204,4 +218,5 @@ def answer_question(
         refused=False,
         best_score=decision.best_score,
         threshold=threshold,
+        context_threshold=decision.context_threshold,
     )

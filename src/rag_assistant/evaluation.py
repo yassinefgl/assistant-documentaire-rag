@@ -41,7 +41,7 @@ from pathlib import Path
 from .embeddings import Embedder
 from .generation import answer_question
 from .index import VectorIndex
-from .refusal import DEFAULT_REFUSAL_THRESHOLD
+from .refusal import DEFAULT_CONTEXT_THRESHOLD, DEFAULT_REFUSAL_THRESHOLD
 from .retrieval import search_chunks
 
 
@@ -74,9 +74,10 @@ class CaseResult:
 
 @dataclass(frozen=True)
 class Metrics:
-    """Les chiffres du rapport, pour un seuil de refus donné."""
+    """Les chiffres du rapport, pour des seuils de refus/contexte donnés."""
 
     threshold: float
+    context_threshold: float  # seuil de contexte effectivement appliqué
     n_questions: int
     n_in_corpus: int
     n_out_of_corpus: int
@@ -135,18 +136,25 @@ def evaluate(
     cases: list[EvalCase],
     k: int = 5,
     threshold: float = DEFAULT_REFUSAL_THRESHOLD,
+    context_threshold: float = DEFAULT_CONTEXT_THRESHOLD,
     hybrid: bool = True,
 ) -> tuple[Metrics, list[CaseResult]]:
     """Fait tourner la vraie chaîne (recherche + refus + génération) sur le jeu.
 
-    `hybrid=False` évalue le classement sémantique seul, au même seuil :
-    c'est la mesure « avant » qui permet de juger la recherche hybride
-    (phase 2) au lieu de la supposer meilleure.
+    Les paramètres servent aux mesures avant/après de la phase 2, au même
+    seuil de refus : `hybrid=False` pour juger la recherche hybride
+    (étape 1), `context_threshold=threshold` pour juger le découplage du
+    seuil de contexte (étape 2, l'ancien comportement couplé).
     """
     results: list[CaseResult] = []
     for case in cases:
         found = search_chunks(index, embedder, case.question, k=k, hybrid=hybrid)
-        answer = answer_question(case.question, found, threshold=threshold)
+        answer = answer_question(
+            case.question,
+            found,
+            threshold=threshold,
+            context_threshold=context_threshold,
+        )
         rank = None
         if case.in_corpus:
             for position, result in enumerate(found, start=1):
@@ -182,7 +190,7 @@ def evaluate(
                 top_source=found[0].chunk.source if found else None,
             )
         )
-    return _metrics(results, threshold), results
+    return _metrics(results, threshold, min(context_threshold, threshold)), results
 
 
 def _refusal_counts(results: list[CaseResult]) -> tuple[int, int, int]:
@@ -197,7 +205,9 @@ def _f1(precision: float, recall: float) -> float:
     return 0.0 if precision + recall == 0 else 2 * precision * recall / (precision + recall)
 
 
-def _metrics(results: list[CaseResult], threshold: float) -> Metrics:
+def _metrics(
+    results: list[CaseResult], threshold: float, context_threshold: float
+) -> Metrics:
     in_corpus = [r for r in results if r.case.in_corpus]
     n_in = len(in_corpus)
     true_refusals, false_answers, false_refusals = _refusal_counts(results)
@@ -213,6 +223,7 @@ def _metrics(results: list[CaseResult], threshold: float) -> Metrics:
     )
     return Metrics(
         threshold=threshold,
+        context_threshold=context_threshold,
         n_questions=len(results),
         n_in_corpus=n_in,
         n_out_of_corpus=len(results) - n_in,
@@ -298,9 +309,10 @@ def format_report(
 ) -> str:
     """Rapport Markdown : chiffres, méthode, limites, détail par question.
 
-    `baseline_metrics`, quand il est fourni, est la même évaluation en
-    classement sémantique seul au même seuil : le rapport montre alors
-    l'avant/après de la recherche hybride au lieu d'un chiffre isolé.
+    `baseline_metrics`, quand il est fourni, est la même évaluation avec
+    le seuil de contexte couplé au seuil de refus (l'ancien comportement) :
+    le rapport montre alors l'avant/après du découplage (phase 2, étape 2)
+    au lieu d'un chiffre isolé.
     """
     lines = [
         "# Rapport d'évaluation",
@@ -310,10 +322,15 @@ def format_report(
         f"corpus), corpus de démonstration de {corpus_chunks} chunks, "
         f"recherche hybride BM25 + sémantique (fusion RRF) top-{k}, "
         "embeddings multilingues locaux, génération extractive. Le seuil "
-        "de refus compare toujours le score cosinus, pas le score de fusion.",
+        "de refus compare toujours le score cosinus, pas le score de fusion ; "
+        "le seuil de contexte, plus bas, filtre les passages donnés au "
+        "générateur une fois le refus passé.",
         "",
-        "## Résultats au seuil évalué "
-        f"({metrics.threshold:.2f}".replace(".", ",") + ")",
+        "## Résultats aux seuils évalués (refus "
+        f"{metrics.threshold:.2f}".replace(".", ",")
+        + ", contexte "
+        + f"{metrics.context_threshold:.2f}".replace(".", ",")
+        + ")",
         "",
         f"- Recherche : hit@1 {_pct(metrics.hit_at_1)}, hit@{k} "
         f"{_pct(metrics.hit_at_k)}, MRR {metrics.mrr:.3f}".replace(".", ","),
@@ -329,29 +346,32 @@ def format_report(
     ]
     if baseline_metrics is not None:
         lines += [
-            "## Avant/après : sémantique seule contre hybride (même seuil)",
+            "## Avant/après : contexte couplé contre découplé (même refus)",
             "",
-            "| Classement | hit@1 | hit@"
+            "| Contexte donné au générateur | hit@1 | hit@"
             f"{k} | MRR | F1 refus | Réponses exactes | Citations exactes |",
             "|---|---|---|---|---|---|---|",
-            f"| Sémantique seule | {_pct(baseline_metrics.hit_at_1)} | "
+            f"| Couplé au refus (≥ {baseline_metrics.context_threshold:.2f}) | ".replace(".", ",")
+            + f"{_pct(baseline_metrics.hit_at_1)} | "
             f"{_pct(baseline_metrics.hit_at_k)} | "
             f"{baseline_metrics.mrr:.3f}".replace(".", ",")
             + f" | {baseline_metrics.refusal_f1:.3f}".replace(".", ",")
             + f" | {_pct(baseline_metrics.answer_accuracy)} | "
             f"{_pct(baseline_metrics.citation_accuracy)} |",
-            f"| Hybride BM25 + sémantique | {_pct(metrics.hit_at_1)} | "
+            f"| Découplé (≥ {metrics.context_threshold:.2f}) | ".replace(".", ",")
+            + f"{_pct(metrics.hit_at_1)} | "
             f"{_pct(metrics.hit_at_k)} | "
             f"{metrics.mrr:.3f}".replace(".", ",")
             + f" | {metrics.refusal_f1:.3f}".replace(".", ",")
             + f" | {_pct(metrics.answer_accuracy)} | "
             f"{_pct(metrics.citation_accuracy)} |",
             "",
-            "Même jeu, même seuil de refus sur le score cosinus : seule la "
-            "façon de classer les passages change. Sur 32 questions valides, "
-            "une question vaut environ 3 points de hit@1 : les écarts d'une "
-            "ou deux questions sont à lire comme tels, pas comme une preuve "
-            "générale.",
+            "Même jeu, même classement hybride, même seuil de refus : seul "
+            "le filtrage du contexte change, donc recherche et refus sont "
+            "identiques par construction et seules réponses et citations "
+            "peuvent bouger. Sur 32 questions valides, une question vaut "
+            "environ 3 points : les écarts d'une ou deux questions sont à "
+            "lire comme tels, pas comme une preuve générale.",
             "",
         ]
     lines += [

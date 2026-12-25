@@ -61,8 +61,9 @@ class TestApi(unittest.TestCase):
         self.assertIn("25 jours ouvrés de congés payés", data["answer"])
         self.assertEqual(data["citations"], ["[conges.md, p. 1]"])
         self.assertGreaterEqual(data["best_score"], data["threshold"])
-        # Sources = passages au-dessus du seuil seulement : le chunk frais
-        # (score faible) ne doit pas apparaître.
+        self.assertEqual(data["context_threshold"], 0.20)
+        # Sources = passages au-dessus du seuil de contexte seulement : le
+        # chunk frais (score faible) ne doit pas apparaître.
         self.assertEqual(len(data["sources"]), 1)
         source = data["sources"][0]
         self.assertEqual(source["document"], "conges.md")

@@ -15,12 +15,15 @@ Choix à défendre en entretien :
   lexicale (`HashingEmbedder`) et un petit index en mémoire, sans modèle à
   télécharger ni index sur disque. Le vrai chargement (index sauvegardé +
   modèle multilingue) se fait dans `scripts/serve.py`, au démarrage.
-- La réponse JSON expose `refused`, `best_score` et `threshold` en plus du
-  texte : l'interface peut afficher honnêtement « refusé, meilleur score
-  0,08 < seuil 0,36 » au lieu d'un mystérieux « je ne sais pas », et ces
-  champs serviront à l'évaluation (étape 6).
-- Les sources retournées sont les passages gardés par le seuil (ceux que le
-  générateur a réellement vus), avec document, page, score et extrait :
+- La réponse JSON expose `refused`, `best_score`, `threshold` (seuil de
+  refus) et `context_threshold` (seuil de contexte, plus bas depuis le
+  découplage de la phase 2) en plus du texte : l'interface peut afficher
+  honnêtement « refusé, meilleur score 0,08 < seuil 0,36 » au lieu d'un
+  mystérieux « je ne sais pas », et ces champs serviront à l'évaluation
+  (étape 6).
+- Les sources retournées sont les passages gardés par le seuil de contexte
+  (ceux que le générateur a réellement vus), avec document, page, score
+  et extrait :
   l'utilisateur peut vérifier chaque citation. En cas de refus, la liste est
   vide : montrer des passages hors sujet laisserait croire qu'ils fondent
   la réponse.
@@ -55,7 +58,7 @@ class AskRequest(BaseModel):
 
 
 class SourceOut(BaseModel):
-    """Un passage gardé par le seuil, tel que le générateur l'a vu."""
+    """Un passage gardé par le seuil de contexte, tel que vu par le générateur."""
 
     document: str
     page: int
@@ -72,7 +75,8 @@ class AskResponse(BaseModel):
     citations: list[str]
     sources: list[SourceOut]
     best_score: float | None  # None si l'index est vide
-    threshold: float
+    threshold: float  # seuil de refus appliqué
+    context_threshold: float  # seuil de contexte effectivement appliqué
 
 
 def create_app(
@@ -106,8 +110,8 @@ def create_app(
         seuil = threshold if request.threshold is None else request.threshold
         results = search_chunks(index, embedder, question, k=request.k)
         answer = answer_question(question, results, threshold=seuil)
-        # Sources = passages au-dessus du seuil, donc ceux donnés au
-        # générateur. Vide en cas de refus (voir docstring du module).
+        # Sources = passages au-dessus du seuil de contexte, donc ceux
+        # donnés au générateur. Vide en cas de refus (voir docstring).
         sources = (
             []
             if answer.refused
@@ -120,7 +124,7 @@ def create_app(
                     excerpt=result.chunk.text.strip()[:_EXCERPT_CHARS],
                 )
                 for result in results
-                if result.score >= seuil
+                if result.score >= answer.context_threshold
             ]
         )
         return AskResponse(
@@ -130,6 +134,7 @@ def create_app(
             sources=sources,
             best_score=answer.best_score,
             threshold=answer.threshold,
+            context_threshold=answer.context_threshold,
         )
 
     return app

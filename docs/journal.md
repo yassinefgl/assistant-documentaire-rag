@@ -370,3 +370,78 @@ Prochaine étape (phase 2, étape 2) : qualité du refus et du contexte —
 découpler le seuil de refus du filtrage des passages donnés au
 générateur, et/ou contrôle de répondabilité pour les pièges proches
 du sujet, mesuré avant/après.
+
+## 2026-12-25 — Phase 2, étape 2 : seuils de refus et de contexte découplés
+
+- Le défaut mesuré depuis l'étape 6 : le même seuil 0,36 décidait du refus
+  *et* filtrait les passages donnés au générateur. Deux questions valides
+  perdaient ainsi leur bon document, classé 2e sous 0,36 : budget
+  formation (formation.md à 0,325, refus passé grâce à
+  evaluation-annuelle.md à 0,397) et conjoint à la mutuelle
+  (mutuelle-sante.md à 0,254, refus passé grâce à parentalite.md à
+  0,364). Réponses exactes 84,4 % au lieu des 90,6 % mesurés au seuil
+  provisoire 0,20.
+- Correctif : deux seuils, deux questions. Le refus compare toujours le
+  meilleur score à 0,36 (`DEFAULT_REFUSAL_THRESHOLD`) ; une fois le refus
+  passé, le contexte gardé descend à 0,20 (`DEFAULT_CONTEXT_THRESHOLD`,
+  `refusal.py`). En cas de refus, aucun passage n'est gardé, comme avant.
+  Garde-fou : le seuil de contexte effectif est plafonné au seuil de
+  refus, pour ne jamais « répondre » avec zéro passage si on abaisse le
+  refus (calibration, tests). L'API expose `context_threshold` et ses
+  sources sont les passages du contexte ; `scripts/ask.py` et
+  `scripts/evaluate.py` acceptent `--context-threshold`, et l'évaluation
+  compare couplé (contexte = refus, ancien comportement) contre découplé.
+- Choix de 0,20, mesuré pas deviné : balayage du seuil de contexte à
+  refus fixe 0,36 sur les 40 questions — réponses exactes 27/32 à 0,36,
+  28/32 à 0,32–0,28, puis plateau 29/32 de 0,25 jusqu'à 0 (tout le
+  top-5), citations 29/32 → 31/32 sur le même plateau. 0,20 est dans le
+  plateau, avec de la marge sous le passage récupéré le plus faible
+  (0,254 ; 0,25 serait à 0,004 près), et encore assez strict pour écarter
+  les passages franchement hors sujet du prompt d'un futur LLM — donner
+  tout le top-k sans filtre n'apporte rien de mesuré ici et nourrit les
+  hallucinations là-bas.
+- Mesuré le 2026-12-25, même jeu, même classement hybride, même refus
+  0,36, corpus fictif de 18 chunks : hit@1 78,1 %, hit@5 100 %,
+  MRR 0,883, F1 du refus 0,769 (3 réponses à tort, 0 refus à tort)
+  inchangés par construction ; réponses exactes 84,4 % → 90,6 %
+  (27 → 29/32), citations exactes 90,6 % → 96,9 % (29 → 31/32).
+  Rapport : `docs/evaluation.md`, section avant/après. Vérifié aussi en
+  CLI : « Puis-je ajouter mon conjoint et mes enfants à la mutuelle ? »
+  répond maintenant la phrase des ayants droit citée
+  [mutuelle-sante.md, p. 1].
+- Lecture honnête : 2 questions sur 32 = 6,2 points. C'est le correctif
+  d'un défaut précis et mesuré, pas une preuve générale, et le seuil de
+  contexte est lui aussi réglé sur le jeu qui le mesure : l'étape 3
+  (jeu élargi, calibration et mesure séparées) devra revalider les deux
+  seuils. Le piège « congés pour mon mariage » (0,548) répond toujours à
+  côté, avec même une phrase de plus dans la réponse puisque le contexte
+  est plus large.
+- Contrôle de répondabilité lexical : mesuré, écarté. Idée testée hors
+  code : refuser si la part des mots significatifs de la question
+  présents dans les passages gardés est trop faible. Elle attraperait
+  « salaire moyen d'un data scientist » et « cours de l'action »
+  (1 mot sur 5 présent dans le contexte), mais tout seuil qui les
+  attrape refuse aussi des questions valides — la question en anglais
+  (0/5, corpus français) et « enregistrer un visiteur » (1/6,
+  reformulation) — et « mariage » passerait de toute façon (3/3 : le mot
+  existe dans mutuelle-sante.md, « événement familial (mariage,
+  naissance) »). Un comptage de mots ne distingue pas « proche du sujet »
+  de « la réponse est là » ; un vrai contrôle demanderait un modèle de
+  répondabilité/entailment, à évaluer comme une brique à part.
+- Tests : 5 nouveaux (contexte découplé récupère le passage à 0,254, le
+  contexte ne contourne pas le refus, couplé = ancien comportement,
+  contexte jamais plus strict que le refus, générateur voit le passage
+  de contexte sous 0,36), 67 au total, verts.
+
+À défendre en entretien : pourquoi un seul seuil pour deux décisions
+était un défaut (refuser est une décision de risque sur le meilleur
+score, filtrer le contexte est une décision de rappel sur les passages
+suivants), comment le balayage choisit 0,20 dans un plateau plutôt qu'un
+optimum fragile, pourquoi recherche et refus inchangés rendent la
+comparaison propre, et comment on écarte une idée (répondabilité
+lexicale) chiffres à l'appui plutôt qu'au feeling.
+
+Prochaine étape (phase 2, étape 3) : évaluation plus solide — élargir le
+jeu de questions et séparer calibration et mesure (jeu de test jamais
+touché pendant la calibration), puis re-mesurer les deux seuils et les
+métriques honnêtement.

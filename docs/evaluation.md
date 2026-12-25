@@ -1,21 +1,21 @@
 # Rapport d'évaluation
 
-Jeu : 40 questions étiquetées (32 dans le corpus, 8 hors corpus), corpus de démonstration de 18 chunks, recherche hybride BM25 + sémantique (fusion RRF) top-5, embeddings multilingues locaux, génération extractive. Le seuil de refus compare toujours le score cosinus, pas le score de fusion.
+Jeu : 40 questions étiquetées (32 dans le corpus, 8 hors corpus), corpus de démonstration de 18 chunks, recherche hybride BM25 + sémantique (fusion RRF) top-5, embeddings multilingues locaux, génération extractive. Le seuil de refus compare toujours le score cosinus, pas le score de fusion ; le seuil de contexte, plus bas, filtre les passages donnés au générateur une fois le refus passé.
 
-## Résultats au seuil évalué (0,36)
+## Résultats aux seuils évalués (refus 0,36, contexte 0,20)
 
 - Recherche : hit@1 78,1 %, hit@5 100,0 %, MRR 0,883
 - Refus hors corpus : précision 100,0 %, rappel 62,5 %, F1 0,769 (3 réponse(s) à tort, 0 refus à tort)
-- Réponses contenant les termes attendus : 84,4 % ; citations sur le bon document : 90,6 %
+- Réponses contenant les termes attendus : 90,6 % ; citations sur le bon document : 96,9 %
 
-## Avant/après : sémantique seule contre hybride (même seuil)
+## Avant/après : contexte couplé contre découplé (même refus)
 
-| Classement | hit@1 | hit@5 | MRR | F1 refus | Réponses exactes | Citations exactes |
+| Contexte donné au générateur | hit@1 | hit@5 | MRR | F1 refus | Réponses exactes | Citations exactes |
 |---|---|---|---|---|---|---|
-| Sémantique seule | 78,1 % | 100,0 % | 0,872 | 0,769 | 84,4 % | 90,6 % |
-| Hybride BM25 + sémantique | 78,1 % | 100,0 % | 0,883 | 0,769 | 84,4 % | 90,6 % |
+| Couplé au refus (≥ 0,36) | 78,1 % | 100,0 % | 0,883 | 0,769 | 84,4 % | 90,6 % |
+| Découplé (≥ 0,20) | 78,1 % | 100,0 % | 0,883 | 0,769 | 90,6 % | 96,9 % |
 
-Même jeu, même seuil de refus sur le score cosinus : seule la façon de classer les passages change. Sur 32 questions valides, une question vaut environ 3 points de hit@1 : les écarts d'une ou deux questions sont à lire comme tels, pas comme une preuve générale.
+Même jeu, même classement hybride, même seuil de refus : seul le filtrage du contexte change, donc recherche et refus sont identiques par construction et seules réponses et citations peuvent bouger. Sur 32 questions valides, une question vaut environ 3 points : les écarts d'une ou deux questions sont à lire comme tels, pas comme une preuve générale.
 
 ## Calibration du seuil de refus
 

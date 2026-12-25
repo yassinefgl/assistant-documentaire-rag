@@ -8,8 +8,9 @@ Usage :
 Chaîne complète des étapes 2 à 4 : la question est embeddée avec le modèle
 multilingue, les passages les plus proches sont cherchés (top-k), le seuil
 de refus tranche, puis la réponse est générée uniquement à partir des
-passages gardés, avec leurs citations. Hors corpus, l'assistant dit
-« Je ne sais pas » au lieu d'inventer.
+passages gardés par le seuil de contexte (plus bas, découplé en phase 2),
+avec leurs citations. Hors corpus, l'assistant dit « Je ne sais pas » au
+lieu d'inventer.
 """
 
 from __future__ import annotations
@@ -21,7 +22,10 @@ from pathlib import Path
 from rag_assistant.embeddings import Embedder, FastEmbedEmbedder
 from rag_assistant.generation import answer_question
 from rag_assistant.index import VectorIndex
-from rag_assistant.refusal import DEFAULT_REFUSAL_THRESHOLD
+from rag_assistant.refusal import (
+    DEFAULT_CONTEXT_THRESHOLD,
+    DEFAULT_REFUSAL_THRESHOLD,
+)
 from rag_assistant.retrieval import search_chunks
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -40,7 +44,13 @@ def main(argv: list[str] | None = None, embedder: Embedder | None = None) -> int
         "--threshold",
         type=float,
         default=DEFAULT_REFUSAL_THRESHOLD,
-        help="score cosinus minimal pour répondre (défaut : seuil provisoire)",
+        help="score cosinus minimal du meilleur passage pour répondre",
+    )
+    parser.add_argument(
+        "--context-threshold",
+        type=float,
+        default=DEFAULT_CONTEXT_THRESHOLD,
+        help="score cosinus minimal des passages donnés au générateur",
     )
     parser.add_argument(
         "--index-dir",
@@ -65,7 +75,12 @@ def main(argv: list[str] | None = None, embedder: Embedder | None = None) -> int
     results = search_chunks(
         index, embedder or FastEmbedEmbedder(), question, k=args.k
     )
-    answer = answer_question(question, results, threshold=args.threshold)
+    answer = answer_question(
+        question,
+        results,
+        threshold=args.threshold,
+        context_threshold=args.context_threshold,
+    )
     print(answer.text)
     return 0
 
