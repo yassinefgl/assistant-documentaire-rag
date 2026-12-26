@@ -445,3 +445,71 @@ Prochaine étape (phase 2, étape 3) : évaluation plus solide — élargir le
 jeu de questions et séparer calibration et mesure (jeu de test jamais
 touché pendant la calibration), puis re-mesurer les deux seuils et les
 métriques honnêtement.
+
+## 2026-12-26 — Phase 2, étape 3 : évaluation plus solide, calibration et mesure séparées
+
+- Le défaut de méthode assumé depuis l'étape 6 : les seuils (refus 0,36,
+  contexte 0,20) étaient réglés sur le même jeu de 40 questions qui les
+  mesurait, donc le F1 de refus 0,769 était optimiste par construction.
+  Correctif : séparer calibration et mesure, comme on sépare entraînement
+  et test en ML.
+- Jeu élargi à 80 questions (`data/eval/questions.jsonl`, champ `split`) :
+  les 40 d'origine deviennent le jeu de calibration (32 dans le corpus,
+  8 hors corpus) ; 40 nouvelles questions écrites le 2026-12-26 forment
+  le jeu de test (32 dans le corpus, sur des faits non demandés avant —
+  parking vélo, revue de mi-année, verrouillage du poste… — et 8 hors
+  corpus, toutes des pièges proches du sujet : congés de déménagement,
+  prime de Noël, télétravail depuis l'étranger, abonnement sport,
+  augmentation de salaire, prix de la cantine, voiture de fonction,
+  crèche d'entreprise). `evaluation.py` : `split_dataset` sépare les deux
+  jeux, un split inconnu est rejeté au chargement ; `scripts/evaluate.py`
+  calibre uniquement sur la calibration et mesure le test aux seuils
+  gelés. Règle du jeu : aucun paramètre ne se règle en regardant le test,
+  sinon il devient un second jeu de calibration.
+- Mesuré le 2026-12-26, corpus fictif de 18 chunks, seuils gelés refus
+  0,36 / contexte 0,20. Calibration (inchangée, c'est le jeu de réglage) :
+  hit@1 78,1 %, hit@5 100 %, MRR 0,883, F1 refus 0,769 (3 réponses à
+  tort, 0 refus à tort), réponses exactes 90,6 %, citations 96,9 %.
+  Test (mesure honnête) : hit@1 93,8 % (30/32), hit@5 96,9 %, MRR 0,944,
+  F1 refus 0,200 (précision 50 %, rappel 12,5 % : 7 réponses à tort sur
+  8 pièges, 1 refus à tort), réponses exactes 75,0 % (24/32), citations
+  90,6 %. Rapport : `docs/evaluation.md`, tableau calibration contre test.
+- Lecture honnête : la recherche généralise (le bon document est presque
+  toujours premier sur des questions jamais vues ; les questions de test
+  reprennent plus souvent les mots exacts des documents, ce qui aide
+  BM25 — et une question, le verrouillage automatique du poste après
+  10 minutes, sort du top-5 malgré un meilleur score de 0,618 sur un
+  autre document). Le refus ne généralise pas : les pièges scorent haut
+  (déménagement 0,630, télétravail depuis l'étranger 0,600, cantine
+  0,554, sport 0,485…) parce qu'ils parlent le vocabulaire du corpus, et
+  la question valide la plus faible (parking vélo, 0,327) passe sous le
+  seuil. Deux causes distinctes : le test est plus dur côté hors corpus
+  (8 pièges sur 8, contre 4 questions absurdes faciles sur 8 en
+  calibration — les deux F1 ne sont donc pas directement comparables),
+  et le fond du problème déjà connu : un seuil sur le score cosinus
+  mesure la proximité de sujet, pas la présence de la réponse. Le cas
+  « mariage » (0,548) n'était pas une exception, c'était l'avertissement.
+- Décision : aucun seuil retouché après la mesure. Remonter le seuil en
+  regardant les scores du test donnerait un beau chiffre et détruirait
+  sa valeur. La suite logique est un contrôle de répondabilité par
+  modèle (le comptage de mots a été mesuré et écarté à l'étape 2), calibré
+  sur la calibration et mesuré sur ce test — ou sur un nouveau jeu si
+  celui-ci sert à décider. Limite qui reste : questions de test écrites
+  par l'auteur à partir du même corpus fictif, pas par de vrais
+  utilisateurs ; sur 32 questions valides, une question vaut ~3 points.
+- Tests : 3 nouveaux (séparation calibration/test et défaut compatible,
+  split inconnu rejeté, rapport avec section test aux seuils gelés),
+  70 au total, verts.
+
+À défendre en entretien : pourquoi calibrer et mesurer sur le même jeu
+donne un chiffre optimiste (c'est le sur-apprentissage appliqué à un
+seuil), comment on sépare les rôles (réglage contre mesure, seuils
+gelés), pourquoi annoncer le F1 de test 0,200 plutôt que le 0,769 de
+calibration, et comment un résultat décevant mais honnête désigne la
+prochaine brique (répondabilité par modèle) au lieu d'être maquillé par
+un nouveau réglage sur le jeu de mesure.
+
+Suite : la feuille de route phase 2 (étapes 1 à 3) est terminée. Étape 4
+seulement après le choix explicite de Yassine : contrôle de répondabilité
+par modèle, fine-tuning des embeddings, agent IA réutilisant la brique
+RAG, dashboard Power BI — ou pause.

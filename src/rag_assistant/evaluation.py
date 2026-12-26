@@ -21,13 +21,15 @@ Métriques calculées, chacune répond à une question précise :
   automatique simple (sous-chaînes normalisées), pas un juge LLM : elle rate
   les reformulations, mais elle est reproductible et sans coût.
 
-Calibration du seuil : on balaye les seuils candidats (milieux entre scores
-observés) et on retient celui qui maximise le F1 du refus sur le jeu. Limite
-assumée et notée dans le rapport : le seuil est calibré sur le même jeu que
-celui qui sert à le mesurer, donc le F1 calibré est optimiste. Avec 40
-questions, un découpage calibration/test donnerait des chiffres trop
-instables ; la bonne suite serait un jeu plus grand, étiqueté par de vrais
-utilisateurs, avec un jeu de test jamais touché pendant la calibration.
+Calibration et mesure séparées (phase 2, étape 3) : le jeu compte
+80 questions. Les 40 premières (`split="calibration"`) sont celles qui ont
+servi à régler les seuils 0,36 / 0,20 aux étapes précédentes ; les
+40 suivantes (`split="test"`, ajoutées le 2026-12-26) n'ont jamais servi
+à aucun réglage. On calibre donc uniquement sur le jeu de calibration,
+et on mesure sur le jeu de test aux seuils gelés : c'est ce chiffre-là
+qui est honnête, même s'il est moins flatteur. Limite qui reste : les
+questions de test sont écrites par l'auteur du projet à partir du même
+corpus fictif, pas par de vrais utilisateurs.
 """
 
 from __future__ import annotations
@@ -53,6 +55,7 @@ class EvalCase:
     expected_source: str | None  # document attendu, None = hors corpus
     expected_page: int | None = None
     expected_terms: tuple[str, ...] = ()  # termes que la réponse doit contenir
+    split: str = "calibration"  # "calibration" (réglage) ou "test" (mesure)
 
     @property
     def in_corpus(self) -> bool:
@@ -112,15 +115,32 @@ def load_dataset(path: str | Path) -> list[EvalCase]:
                     expected_source=None if source is None else str(source),
                     expected_page=item.get("expected_page"),
                     expected_terms=tuple(item.get("expected_terms", ())),
+                    split=str(item.get("split", "calibration")),
                 )
             )
         except (json.JSONDecodeError, KeyError, TypeError) as exc:
             raise ValueError(f"Ligne {number} du jeu d'évaluation invalide") from exc
         if not cases[-1].question:
             raise ValueError(f"Ligne {number} : question vide")
+        if cases[-1].split not in {"calibration", "test"}:
+            raise ValueError(f"Ligne {number} : split inconnu {cases[-1].split!r}")
     if not cases:
         raise ValueError("Jeu d'évaluation vide")
     return cases
+
+
+def split_dataset(
+    cases: list[EvalCase],
+) -> tuple[list[EvalCase], list[EvalCase]]:
+    """Sépare (calibration, test) : on règle sur l'un, on mesure sur l'autre.
+
+    Le jeu de test ne doit jamais servir à choisir un seuil : dès qu'on
+    ajuste un paramètre en regardant ses résultats, il devient un second
+    jeu de calibration et le chiffre « honnête » disparaît.
+    """
+    calibration = [c for c in cases if c.split == "calibration"]
+    test = [c for c in cases if c.split == "test"]
+    return calibration, test
 
 
 def _normalize(text: str) -> str:
@@ -306,9 +326,14 @@ def format_report(
     calibrated_metrics: Metrics,
     corpus_chunks: int,
     baseline_metrics: Metrics | None = None,
+    test_metrics: Metrics | None = None,
+    test_results: list[CaseResult] | None = None,
 ) -> str:
     """Rapport Markdown : chiffres, méthode, limites, détail par question.
 
+    `metrics`/`results` portent sur le jeu de calibration ;
+    `test_metrics`/`test_results`, quand ils sont fournis, sont la mesure
+    honnête sur le jeu de test, aux mêmes seuils gelés (phase 2, étape 3).
     `baseline_metrics`, quand il est fourni, est la même évaluation avec
     le seuil de contexte couplé au seuil de refus (l'ancien comportement) :
     le rapport montre alors l'avant/après du découplage (phase 2, étape 2)
@@ -317,7 +342,7 @@ def format_report(
     lines = [
         "# Rapport d'évaluation",
         "",
-        f"Jeu : {metrics.n_questions} questions étiquetées "
+        f"Jeu de calibration : {metrics.n_questions} questions étiquetées "
         f"({metrics.n_in_corpus} dans le corpus, {metrics.n_out_of_corpus} hors "
         f"corpus), corpus de démonstration de {corpus_chunks} chunks, "
         f"recherche hybride BM25 + sémantique (fusion RRF) top-{k}, "
@@ -374,35 +399,74 @@ def format_report(
             "lire comme tels, pas comme une preuve générale.",
             "",
         ]
+    if test_metrics is not None:
+        lines += [
+            "## Mesure honnête : jeu de test, seuils gelés",
+            "",
+            f"Jeu de test : {test_metrics.n_questions} questions "
+            f"({test_metrics.n_in_corpus} dans le corpus, "
+            f"{test_metrics.n_out_of_corpus} hors corpus), ajoutées le "
+            "2026-12-26 et jamais utilisées pour régler un seuil. Mêmes "
+            "seuils gelés que ci-dessus (refus "
+            f"{test_metrics.threshold:.2f}".replace(".", ",")
+            + ", contexte "
+            + f"{test_metrics.context_threshold:.2f}".replace(".", ",")
+            + ").",
+            "",
+            "| Jeu | hit@1 | hit@" f"{k} | MRR | F1 refus | Réponses exactes | Citations exactes |",
+            "|---|---|---|---|---|---|---|",
+            f"| Calibration (réglage) | {_pct(metrics.hit_at_1)} | "
+            f"{_pct(metrics.hit_at_k)} | "
+            f"{metrics.mrr:.3f}".replace(".", ",")
+            + f" | {metrics.refusal_f1:.3f}".replace(".", ",")
+            + f" | {_pct(metrics.answer_accuracy)} | "
+            f"{_pct(metrics.citation_accuracy)} |",
+            f"| **Test (mesure)** | **{_pct(test_metrics.hit_at_1)}** | "
+            f"**{_pct(test_metrics.hit_at_k)}** | "
+            f"**{test_metrics.mrr:.3f}**".replace(".", ",")
+            + f" | **{test_metrics.refusal_f1:.3f}**".replace(".", ",")
+            + f" | **{_pct(test_metrics.answer_accuracy)}** | "
+            f"**{_pct(test_metrics.citation_accuracy)}** |",
+            "",
+            f"Sur le test : {test_metrics.false_answers} réponse(s) à tort "
+            f"hors corpus, {test_metrics.false_refusals} refus à tort. "
+            "C'est ce tableau qu'il faut citer : le jeu de calibration a "
+            "servi à choisir les seuils, donc ses chiffres sont optimistes "
+            "par construction. Limite qui reste : questions écrites par "
+            "l'auteur à partir du même corpus fictif de 18 chunks, pas par "
+            "de vrais utilisateurs ; sur 32 questions valides, une question "
+            "vaut environ 3 points.",
+            "",
+        ]
     lines += [
-        "## Calibration du seuil de refus",
+        "## Calibration du seuil de refus (jeu de calibration uniquement)",
         "",
-        f"Seuil maximisant le F1 du refus sur ce jeu : "
+        f"Seuil maximisant le F1 du refus sur le jeu de calibration : "
         f"{calibrated_threshold:.3f}".replace(".", ",")
         + f" (F1 {calibrated_metrics.refusal_f1:.3f}".replace(".", ",")
         + f", {calibrated_metrics.false_answers} réponse(s) à tort, "
         f"{calibrated_metrics.false_refusals} refus à tort).",
         "",
-        "Limite assumée : le seuil est calibré sur le même jeu que celui qui "
-        "sert à le mesurer, donc ce F1 calibré est optimiste. Avec 40 "
-        "questions, un découpage calibration/test serait trop instable ; la "
-        "suite honnête est un jeu plus grand, étiqueté à partir de vraies "
-        "questions d'utilisateurs, avec un jeu de test jamais utilisé pendant "
-        "la calibration. La vérification des réponses par termes attendus est "
-        "aussi simple : elle ne juge ni la fluidité ni les reformulations.",
+        "Ce seuil n'est calibré que sur le jeu de calibration ; le jeu de "
+        "test ci-dessus est mesuré aux seuils gelés et ne sert à aucun "
+        "réglage. La vérification des réponses par termes attendus reste "
+        "simple : elle ne juge ni la fluidité ni les reformulations.",
         "",
         "## Détail par question",
         "",
-        "| Question | Attendu | Meilleur score | Décision | Rang du bon doc |",
-        "|---|---|---|---|---|",
+        "| Jeu | Question | Attendu | Meilleur score | Décision | Rang du bon doc |",
+        "|---|---|---|---|---|---|",
     ]
-    for result in results:
+    for result in results + (test_results or []):
         case = result.case
         expected = case.expected_source or "hors corpus"
         score = "—" if result.best_score is None else f"{result.best_score:.3f}".replace(".", ",")
         decision = "refus" if result.refused else "réponse"
         rank = "—" if result.rank is None else str(result.rank)
         question = case.question.replace("|", "\\|")
-        lines.append(f"| {question} | {expected} | {score} | {decision} | {rank} |")
+        lines.append(
+            f"| {case.split} | {question} | {expected} | {score} | "
+            f"{decision} | {rank} |"
+        )
     lines.append("")
     return "\n".join(lines)

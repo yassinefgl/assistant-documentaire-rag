@@ -33,7 +33,7 @@ PYTHONPATH=src .venv/bin/python scripts/serve.py   # chat sur http://127.0.0.1:8
 
 Autres entrées : `scripts/search.py` (recherche top-k avec scores),
 `scripts/ask.py` (réponse citée ou refus), `scripts/evaluate.py`
-(métriques sur les 40 questions étiquetées). Le premier lancement sans
+(métriques sur les 80 questions étiquetées : 40 de calibration, 40 de test). Le premier lancement sans
 Docker télécharge le modèle d'embeddings (mise en cache locale) ; les
 tests n'en ont pas besoin (baseline lexicale déterministe).
 
@@ -64,7 +64,8 @@ question
                                                    brancher un LLM)
   → API + chat                     api.py         (FastAPI, sources et
                                                    scores affichés)
-évaluation                         evaluation.py  (40 questions étiquetées)
+évaluation                         evaluation.py  (80 questions : 40 calibration
+                                                   + 40 test jamais réglées dessus)
 ```
 
 Une seule logique métier : le CLI, l'API et l'évaluation appellent la même
@@ -119,29 +120,39 @@ chaîne (`search_chunks` → `answer_question`), rien n'est dupliqué.
   lourde en échange). Pour un vrai déploiement on séparerait image
   applicative légère et modèle/index en volume.
 
-## Résultats mesurés (phase 2, étape 2, 2026-12-25)
+## Résultats mesurés (phase 2, étape 3, 2026-12-26)
 
-40 questions étiquetées (32 dans le corpus dont 1 en anglais, 8 hors
-corpus dont des pièges proches du sujet), corpus de 18 chunks, top-5,
-classement hybride, seuil de refus 0,36 dans les deux cas. Rapport
-complet : [`docs/evaluation.md`](docs/evaluation.md).
+Jeu élargi à 80 questions étiquetées, calibration et mesure séparées :
+les 40 questions d'origine (32 dans le corpus, 8 hors corpus) sont le jeu
+de **calibration** — c'est sur elles que les seuils refus 0,36 / contexte
+0,20 ont été réglés. 40 nouvelles questions (32 dans le corpus, 8 hors
+corpus, toutes des pièges proches du sujet : congés de déménagement,
+prime de Noël, télétravail depuis l'étranger, cantine…) forment le jeu
+de **test**, mesuré aux seuils gelés, sans aucun réglage dessus. Corpus
+fictif de 18 chunks, top-5, classement hybride. Rapport complet :
+[`docs/evaluation.md`](docs/evaluation.md).
 
-| Contexte donné au générateur | hit@1 | hit@5 | MRR | F1 refus | Réponses exactes | Citations exactes |
+| Jeu | hit@1 | hit@5 | MRR | F1 refus | Réponses exactes | Citations exactes |
 |---|---|---|---|---|---|---|
-| Couplé au refus (≥ 0,36) | 78,1 % | 100 % | 0,883 | 0,769 | 84,4 % | 90,6 % |
-| Découplé (≥ 0,20) | 78,1 % | 100 % | 0,883 | 0,769 | **90,6 %** | **96,9 %** |
+| Calibration (réglage) | 78,1 % | 100 % | 0,883 | 0,769 | 90,6 % | 96,9 % |
+| **Test (mesure honnête)** | **93,8 %** | **96,9 %** | **0,944** | **0,200** | **75,0 %** | **90,6 %** |
 
-Lecture honnête : recherche et refus sont identiques par construction
-(seul le filtrage du contexte change) ; le gain est exactement les
-2 questions dont le bon document, classé 2e sous 0,36, était écarté du
-contexte — budget formation (formation.md à 0,325) et conjoint à la
-mutuelle (mutuelle-sante.md à 0,254, le refus étant passé grâce à
-parentalité à 0,364). Sur 32 questions valides, 2 questions = 6,2 points :
-c'est un vrai correctif d'un défaut mesuré, pas une preuve générale, et
-le seuil de contexte reste réglé sur le jeu qui le mesure, à revalider
-sur le jeu élargi de l'étape 3. Les 3 réponses à tort hors corpus sont
-inchangées, dont « congés pour mon mariage » (0,548) qui répond toujours
-à côté.
+Lecture honnête, en deux moitiés. La recherche tient : sur des questions
+jamais vues, le bon document est premier dans 30 cas sur 32 (les questions
+de test reprennent plus souvent les mots des documents, ce qui aide BM25 ;
+une question, le verrouillage automatique du poste, sort même du top-5).
+Le refus, lui, s'effondre : 7 des 8 pièges proches du sujet reçoivent une
+réponse à tort (déménagement 0,630, télétravail depuis l'étranger 0,600,
+cantine 0,554…), et 1 question valide est refusée à tort (parking vélo,
+0,327). Deux causes à ne pas confondre : le jeu de test est plus dur côté
+hors corpus (8 pièges sur 8, contre 4 questions absurdes faciles sur 8 en
+calibration), et surtout un seuil sur le score cosinus ne distingue pas
+« proche du sujet » de « la réponse est dans le document » — c'était déjà
+le cas connu « mariage » (0,548), le test montre que c'est la règle, pas
+l'exception. Aucun seuil n'a été retouché après cette mesure : régler sur
+le test détruirait le seul chiffre honnête du projet. La suite logique
+serait un contrôle de répondabilité par modèle, à mesurer comme une
+brique à part.
 
 Historique phase 2, étape 1 (2026-12-24) : hybride BM25 + sémantique
 contre sémantique seule, même seuil couplé 0,36 — hit@1 78,1 % dans les
@@ -152,13 +163,15 @@ Historique étape 6 (2026-12-22) : refus F1 0,545 au seuil provisoire
 
 ## Limites honnêtes
 
-- Le seuil est calibré sur le même jeu qui le mesure : le F1 calibré est
-  optimiste, et la marge est mince (0,351 hors corpus vs 0,364 valide).
-  Suite : jeu plus grand issu de vraies questions, jeu de test jamais
-  touché pendant la calibration.
+- Calibration et mesure sont séparées depuis l'étape 3, mais les
+  questions de test sont écrites par l'auteur à partir du même corpus
+  fictif, pas par de vrais utilisateurs, et elles sont plus dures côté
+  hors corpus (8 pièges proches du sujet sur 8). Le F1 de refus mesuré
+  sur le test (0,200) est le chiffre à citer, pas le 0,769 de calibration.
 - Un seuil sur le score seul ne distingue pas « proche du sujet » de
   « la réponse est dans le document » : « congés pour mon mariage »
-  (0,548) reçoit une réponse citée mais à côté. Un contrôle lexical de
+  (0,548) reçoit une réponse citée mais à côté, et sur le jeu de test
+  7 pièges sur 8 passent le seuil (jusqu'à 0,630 pour le déménagement). Un contrôle lexical de
   répondabilité (part des mots de la question présents dans les passages
   gardés) a été mesuré le 2026-12-25 et écarté : il attraperait
   « salaire moyen » et « cours de l'action » (1 mot sur 5 présent) mais
@@ -197,11 +210,13 @@ Phase 2 (améliorations mesurées, une brique par jour) :
   (refus 0,36, contexte 0,20), réponses exactes 84,4 % → 90,6 %,
   citations 90,6 % → 96,9 %, refus inchangé ; contrôle lexical de
   répondabilité mesuré et écarté (voir limites).
-- [ ] Étape 3 — Évaluation plus solide (jeu élargi, calibration et
-  mesure séparées).
+- [x] Étape 3 — Évaluation plus solide : jeu élargi à 80 questions,
+  calibration (40) et test (40) séparés, seuils gelés mesurés sur le test
+  (hit@1 93,8 %, MRR 0,944, mais F1 refus 0,200 : le seuil seul ne suffit
+  pas contre les pièges proches du sujet).
 
 Chaque étape, ses mesures et ce qu'il faut savoir défendre en entretien
-sont notés dans [`docs/journal.md`](docs/journal.md). 67 tests unitaires,
+sont notés dans [`docs/journal.md`](docs/journal.md). 70 tests unitaires,
 verts, sans téléchargement de modèle :
 
 ```bash
@@ -210,11 +225,11 @@ PYTHONPATH=src .venv/bin/python -m unittest discover -s tests -v
 
 ## Suite possible (à mesurer, pas à supposer)
 
-Évaluation sur un jeu élargi avec calibration et mesure séparées
-(étape 3, qui revalidera aussi les deux seuils), contrôle de
-répondabilité par modèle pour les pièges proches du sujet, puis —
-seulement après choix explicite — fine-tuning des embeddings sur des
-paires question/document, agent IA réutilisant la brique RAG, ou
-dashboard Power BI. Branchement d'un LLM sur `build_prompt` reste
+Contrôle de répondabilité par modèle pour les pièges proches du sujet
+(le défaut mesuré à l'étape 3), puis — seulement après choix explicite —
+fine-tuning des embeddings sur des paires question/document, agent IA
+réutilisant la brique RAG, ou dashboard Power BI. Tout nouveau réglage
+devra se calibrer sur le jeu de calibration et se mesurer sur le test,
+ou sur un nouveau jeu de test si celui-ci a servi à décider. Branchement d'un LLM sur `build_prompt` reste
 possible. Chaque amélioration se juge sur le jeu d'évaluation,
 avant/après.

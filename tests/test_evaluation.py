@@ -20,6 +20,7 @@ from rag_assistant.evaluation import (
     evaluate,
     format_report,
     load_dataset,
+    split_dataset,
 )
 from rag_assistant.index import VectorIndex
 
@@ -70,6 +71,34 @@ class LoadDatasetTest(unittest.TestCase):
         self.assertTrue(cases[0].in_corpus)
         self.assertEqual(cases[0].expected_terms, ("25 jours",))
         self.assertFalse(cases[1].in_corpus)
+
+    def test_split_calibration_et_test(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "questions.jsonl"
+            path.write_text(
+                json.dumps({"question": "q1 ?", "expected_source": "a.md",
+                            "split": "calibration"}) + "\n"
+                + json.dumps({"question": "q2 ?", "expected_source": None,
+                              "split": "test"}) + "\n"
+                + json.dumps({"question": "q3 ?", "expected_source": "a.md"}) + "\n",
+                encoding="utf-8",
+            )
+            cases = load_dataset(path)
+        calibration, test = split_dataset(cases)
+        # Sans split explicite : calibration (anciens jeux compatibles).
+        self.assertEqual([c.question for c in calibration], ["q1 ?", "q3 ?"])
+        self.assertEqual([c.question for c in test], ["q2 ?"])
+
+    def test_split_inconnu_rejete(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "questions.jsonl"
+            path.write_text(
+                json.dumps({"question": "q ?", "expected_source": None,
+                            "split": "validation"}) + "\n",
+                encoding="utf-8",
+            )
+            with self.assertRaises(ValueError):
+                load_dataset(path)
 
     def test_ligne_invalide_rejetee(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -128,8 +157,25 @@ class EvaluateTest(unittest.TestCase):
             metrics, results, 2, calibrated, calibrated_metrics, len(index)
         )
         self.assertIn("hit@1", report)
-        self.assertIn("Limite assumée", report)
+        self.assertIn("Calibration du seuil", report)
         self.assertIn("Combien de jours de congés", report)
+
+    def test_rapport_mesure_test_seuils_geles(self):
+        index, embedder = _index()
+        calibration = [EvalCase(
+            question="Combien de jours de congés payés par an ?",
+            expected_source="conges.md", expected_page=1,
+            expected_terms=("25 jours",), split="calibration")]
+        test = [EvalCase(question="Capitale du Japon ?",
+                         expected_source=None, split="test")]
+        metrics, results = evaluate(index, embedder, calibration, k=2, threshold=0.05)
+        test_metrics, test_results = evaluate(index, embedder, test, k=2, threshold=0.05)
+        report = format_report(
+            metrics, results, 2, 0.05, metrics, len(index),
+            test_metrics=test_metrics, test_results=test_results,
+        )
+        self.assertIn("jeu de test, seuils gelés", report)
+        self.assertIn("Test (mesure)", report)
 
 
 class CalibrateThresholdTest(unittest.TestCase):

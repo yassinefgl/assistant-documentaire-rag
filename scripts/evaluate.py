@@ -12,7 +12,9 @@ par défaut puis au seuil calibré, et écrit le rapport Markdown si demandé.
 Depuis la phase 2, chaque brique est jugée avant/après au même seuil de
 refus : l'étape 1 comparait sémantique seule et hybride, l'étape 2 compare
 le contexte couplé au seuil de refus (ancien comportement) et le contexte
-découplé à 0,20.
+découplé à 0,20. Étape 3 : calibration et mesure séparées — on calibre
+uniquement sur les 40 questions de calibration, et on mesure sur les
+40 questions de test aux seuils gelés, sans jamais régler sur le test.
 """
 
 from __future__ import annotations
@@ -27,6 +29,7 @@ from rag_assistant.evaluation import (
     evaluate,
     format_report,
     load_dataset,
+    split_dataset,
 )
 from rag_assistant.index import VectorIndex
 from rag_assistant.refusal import (
@@ -68,15 +71,19 @@ def main() -> None:
     args = parser.parse_args()
 
     cases = load_dataset(DATASET)
+    calibration_cases, test_cases = split_dataset(cases)
     embedder = FastEmbedEmbedder()
     index = build_index(embedder)
-    print(f"Corpus : {len(index)} chunks, jeu : {len(cases)} questions")
+    print(
+        f"Corpus : {len(index)} chunks, jeu : {len(cases)} questions "
+        f"({len(calibration_cases)} calibration, {len(test_cases)} test)"
+    )
 
     # Avant (étape 2) : contexte couplé au seuil de refus.
     baseline_metrics, _ = evaluate(
         index,
         embedder,
-        cases,
+        calibration_cases,
         k=args.k,
         threshold=args.threshold,
         context_threshold=args.threshold,
@@ -84,14 +91,23 @@ def main() -> None:
     metrics, results = evaluate(
         index,
         embedder,
-        cases,
+        calibration_cases,
         k=args.k,
         threshold=args.threshold,
         context_threshold=args.context_threshold,
     )
     calibrated = calibrate_threshold(results)
     calibrated_metrics, _ = evaluate(
-        index, embedder, cases, k=args.k, threshold=calibrated
+        index, embedder, calibration_cases, k=args.k, threshold=calibrated
+    )
+    # Mesure honnête : jeu de test, seuils gelés, aucun réglage dessus.
+    test_metrics, test_results = evaluate(
+        index,
+        embedder,
+        test_cases,
+        k=args.k,
+        threshold=args.threshold,
+        context_threshold=args.context_threshold,
     )
 
     for label, m in (
@@ -99,8 +115,10 @@ def main() -> None:
          f"refus {baseline_metrics.threshold:.3f}", baseline_metrics),
         (f"contexte découplé ≥ {metrics.context_threshold:.3f}, "
          f"refus {metrics.threshold:.3f}", metrics),
-        (f"hybride, seuil calibré {calibrated_metrics.threshold:.3f}",
+        (f"calibration, seuil calibré {calibrated_metrics.threshold:.3f}",
          calibrated_metrics),
+        (f"TEST, seuils gelés refus {test_metrics.threshold:.3f} "
+         f"contexte {test_metrics.context_threshold:.3f}", test_metrics),
     ):
         print(
             f"[{label}] hit@1 {m.hit_at_1:.3f}  hit@{args.k} {m.hit_at_k:.3f}  "
@@ -111,8 +129,17 @@ def main() -> None:
             f"citations exactes {m.citation_accuracy:.3f}"
         )
 
-    print("\nDétail (score, décision, rang du bon document) :")
+    print("\nDétail calibration (score, décision, rang du bon document) :")
     for result in results:
+        expected = result.case.expected_source or "hors corpus"
+        score = "—" if result.best_score is None else f"{result.best_score:.3f}"
+        print(
+            f"  {score}  {'refus  ' if result.refused else 'réponse'}  "
+            f"rang {result.rank or '—'}  [{expected}] {result.case.question}"
+        )
+
+    print("\nDétail TEST (seuils gelés) :")
+    for result in test_results:
         expected = result.case.expected_source or "hors corpus"
         score = "—" if result.best_score is None else f"{result.best_score:.3f}"
         print(
@@ -124,6 +151,8 @@ def main() -> None:
         report = format_report(
             metrics, results, args.k, calibrated, calibrated_metrics, len(index),
             baseline_metrics=baseline_metrics,
+            test_metrics=test_metrics,
+            test_results=test_results,
         )
         args.output.parent.mkdir(parents=True, exist_ok=True)
         args.output.write_text(report, encoding="utf-8")
