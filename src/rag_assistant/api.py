@@ -29,6 +29,14 @@ Choix à défendre en entretien :
   la réponse.
 - Validation par Pydantic : question vide, k hors bornes ou seuil hors
   [-1, 1] sont rejetés en 422 avant d'atteindre le code métier.
+- Phase 3, étape 4 : si un scorer de répondabilité est injecté dans
+  `create_app` (le serveur le fait quand le gate est activé), la
+  décision de refus vient du cross-encoder et la réponse expose
+  `answerability_score` / `answerability_threshold` en plus des scores
+  cosinus. Sans scorer, comportement inchangé et ces champs valent
+  `null`. Les sources sont les passages réellement donnés au générateur
+  (`Answer.kept_results`), y compris le passage de repli sous le seuil
+  de contexte quand le gate répondabilité l'a validé.
 """
 
 from __future__ import annotations
@@ -39,6 +47,10 @@ from fastapi import FastAPI, HTTPException
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
 
+from .answerability import (
+    DEFAULT_ANSWERABILITY_THRESHOLD,
+    AnswerabilityScorer,
+)
 from .embeddings import Embedder
 from .generation import answer_question
 from .index import VectorIndex
@@ -54,7 +66,11 @@ class AskRequest(BaseModel):
 
     question: str = Field(min_length=1, max_length=2000)
     k: int = Field(default=5, ge=1, le=20)  # passages cherchés
+    # Seuil cosinus : ne décide que sans scorer de répondabilité injecté.
     threshold: float | None = Field(default=None, ge=-1.0, le=1.0)
+    # Seuil cross-encoder (échelle du modèle, non bornée) : ne décide
+    # que si un scorer de répondabilité est injecté dans l'application.
+    answerability_threshold: float | None = Field(default=None)
 
 
 class SourceOut(BaseModel):
@@ -74,17 +90,28 @@ class AskResponse(BaseModel):
     refused: bool
     citations: list[str]
     sources: list[SourceOut]
-    best_score: float | None  # None si l'index est vide
-    threshold: float  # seuil de refus appliqué
+    best_score: float | None  # meilleur cosinus, None si l'index est vide
+    threshold: float  # seuil de refus cosinus (décision sans scorer)
     context_threshold: float  # seuil de contexte effectivement appliqué
+    # Gate répondabilité (phase 3) : null quand le cosinus a décidé.
+    answerability_score: float | None = None
+    answerability_threshold: float | None = None
 
 
 def create_app(
     index: VectorIndex,
     embedder: Embedder,
     threshold: float = DEFAULT_REFUSAL_THRESHOLD,
+    answerability_scorer: AnswerabilityScorer | None = None,
+    answerability_threshold: float = DEFAULT_ANSWERABILITY_THRESHOLD,
 ) -> FastAPI:
-    """Construit l'application autour d'un index et d'un embedder donnés."""
+    """Construit l'application autour d'un index et d'un embedder donnés.
+
+    Sans `answerability_scorer`, le refus reste le gate cosinus
+    historique (les tests injectent la baseline lexicale, aucun modèle à
+    télécharger). Le serveur injecte le vrai cross-encoder quand le gate
+    répondabilité est activé (voir `scripts/serve.py`).
+    """
     app = FastAPI(
         title="Assistant documentaire d'entreprise (RAG)",
         description=(
@@ -108,25 +135,32 @@ def create_app(
         if not question:
             raise HTTPException(status_code=422, detail="Question vide")
         seuil = threshold if request.threshold is None else request.threshold
-        results = search_chunks(index, embedder, question, k=request.k)
-        answer = answer_question(question, results, threshold=seuil)
-        # Sources = passages au-dessus du seuil de contexte, donc ceux
-        # donnés au générateur. Vide en cas de refus (voir docstring).
-        sources = (
-            []
-            if answer.refused
-            else [
-                SourceOut(
-                    document=result.chunk.source,
-                    page=result.chunk.page,
-                    citation=result.chunk.citation,
-                    score=result.score,
-                    excerpt=result.chunk.text.strip()[:_EXCERPT_CHARS],
-                )
-                for result in results
-                if result.score >= answer.context_threshold
-            ]
+        seuil_repondabilite = (
+            answerability_threshold
+            if request.answerability_threshold is None
+            else request.answerability_threshold
         )
+        results = search_chunks(index, embedder, question, k=request.k)
+        answer = answer_question(
+            question,
+            results,
+            threshold=seuil,
+            answerability_scorer=answerability_scorer,
+            answerability_threshold=seuil_repondabilite,
+        )
+        # Sources = passages réellement donnés au générateur, donc ceux
+        # du contexte (plus le repli répondabilité éventuel). Vide en
+        # cas de refus (voir docstring).
+        sources = [
+            SourceOut(
+                document=result.chunk.source,
+                page=result.chunk.page,
+                citation=result.chunk.citation,
+                score=result.score,
+                excerpt=result.chunk.text.strip()[:_EXCERPT_CHARS],
+            )
+            for result in answer.kept_results
+        ]
         return AskResponse(
             answer=answer.text,
             refused=answer.refused,
@@ -135,6 +169,8 @@ def create_app(
             best_score=answer.best_score,
             threshold=answer.threshold,
             context_threshold=answer.context_threshold,
+            answerability_score=answer.answerability_score,
+            answerability_threshold=answer.answerability_threshold,
         )
 
     return app

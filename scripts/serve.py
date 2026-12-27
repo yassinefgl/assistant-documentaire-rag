@@ -9,6 +9,13 @@ Le chargement lourd (index sauvegardé + modèle d'embeddings multilingue) se
 fait ici, une seule fois au démarrage, et l'application construite par
 `create_app` le réutilise pour chaque requête : ré-embedder les documents ou
 recharger le modèle à chaque question serait le vrai gaspillage.
+
+Phase 3, étape 4 : `--answerability` / `--no-answerability` injecte (ou
+non) le cross-encoder de répondabilité dans l'application ; le défaut
+suit la règle d'activation fixée avant mesure (`docs/evaluation.md`).
+Le modèle (~0,57 Go) est chargé paresseusement à la première question,
+ou pré-téléchargé au build dans l'image Docker quand le gate est le
+défaut.
 """
 
 from __future__ import annotations
@@ -19,6 +26,10 @@ from pathlib import Path
 
 import uvicorn
 
+from rag_assistant.answerability import (
+    DEFAULT_ANSWERABILITY_ENABLED,
+    FastEmbedAnswerabilityScorer,
+)
 from rag_assistant.api import create_app
 from rag_assistant.embeddings import FastEmbedEmbedder
 from rag_assistant.index import VectorIndex
@@ -33,6 +44,14 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--host", default="127.0.0.1", help="défaut : 127.0.0.1")
     parser.add_argument("--port", type=int, default=8000, help="défaut : 8000")
+    parser.add_argument(
+        "--answerability",
+        action=argparse.BooleanOptionalAction,
+        default=DEFAULT_ANSWERABILITY_ENABLED,
+        help="gate de refus par cross-encoder de répondabilité "
+        f"(défaut : {'activé' if DEFAULT_ANSWERABILITY_ENABLED else 'désactivé'}, "
+        "voir docs/evaluation.md)",
+    )
     parser.add_argument(
         "--index-dir",
         type=Path,
@@ -50,8 +69,13 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     index = VectorIndex.load(args.index_dir)
-    app = create_app(index, FastEmbedEmbedder())
-    print(f"{len(index)} chunks indexés. Chat : http://{args.host}:{args.port}/")
+    scorer = FastEmbedAnswerabilityScorer() if args.answerability else None
+    app = create_app(index, FastEmbedEmbedder(), answerability_scorer=scorer)
+    gate = "répondabilité (cross-encoder)" if scorer else "cosinus 0,36"
+    print(
+        f"{len(index)} chunks indexés, gate de refus : {gate}. "
+        f"Chat : http://{args.host}:{args.port}/"
+    )
     uvicorn.run(app, host=args.host, port=args.port)
     return 0
 

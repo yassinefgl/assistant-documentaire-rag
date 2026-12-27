@@ -9,12 +9,23 @@ build_index.py, pour ne jamais évaluer un index périmé), fait tourner la
 vraie chaîne sur data/eval/questions.jsonl, affiche les métriques au seuil
 par défaut puis au seuil calibré, et écrit le rapport Markdown si demandé.
 
-Depuis la phase 2, chaque brique est jugée avant/après au même seuil de
-refus : l'étape 1 comparait sémantique seule et hybride, l'étape 2 compare
-le contexte couplé au seuil de refus (ancien comportement) et le contexte
-découplé à 0,20. Étape 3 : calibration et mesure séparées — on calibre
-uniquement sur les 40 questions de calibration, et on mesure sur les
-40 questions de test aux seuils gelés, sans jamais régler sur le test.
+Depuis la phase 2, chaque brique est jugée avant/après à recherche et
+contexte inchangés : l'étape 1 comparait sémantique seule et hybride,
+l'étape 2 le contexte couplé au seuil de refus (ancien comportement) et
+le contexte découplé à 0,20. Étape 3 : calibration et mesure séparées —
+on calibre uniquement sur les 40 questions de calibration, et on mesure
+sur les 40 questions de test aux seuils gelés, sans jamais régler sur le
+test.
+
+Phase 3, étape 4 : le contrôle de répondabilité par modèle
+(cross-encoder local, `answerability.py`) est jugé contre l'ancien gate
+cosinus. Scores calculés une fois par question ; seuil calibré sur la
+calibration uniquement (balayage, optimum F1, candidat médian, arrondi
+à 3 décimales), gelé, puis mesuré sur le test. Activation par défaut
+selon la règle fixée avant mesure : F1 du refus sur la calibration
+strictement meilleur que l'ancien et refus à tort pas plus nombreux que
+l'ancien. `--no-answerability` saute la brique (pas de téléchargement du
+modèle ~0,57 Go) et régénère l'ancien rapport.
 """
 
 from __future__ import annotations
@@ -22,13 +33,20 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
+from rag_assistant.answerability import (
+    DEFAULT_ANSWERABILITY_ENABLED,
+    DEFAULT_ANSWERABILITY_THRESHOLD,
+    FastEmbedAnswerabilityScorer,
+)
 from rag_assistant.documents import chunk_document, load_document
 from rag_assistant.embeddings import FastEmbedEmbedder
 from rag_assistant.evaluation import (
+    calibrate_answerability_threshold,
     calibrate_threshold,
     evaluate,
     format_report,
     load_dataset,
+    replay_answerability,
     split_dataset,
 )
 from rag_assistant.index import VectorIndex
@@ -66,6 +84,13 @@ def main() -> None:
         type=float,
         default=DEFAULT_CONTEXT_THRESHOLD,
         help="seuil de contexte découplé évalué (défaut : 0,20)",
+    )
+    parser.add_argument(
+        "--answerability",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="évaluer aussi le gate de répondabilité par modèle "
+        "(défaut : oui ; --no-answerability pour l'ancien rapport seul)",
     )
     parser.add_argument("--output", type=Path, help="écrire le rapport Markdown ici")
     args = parser.parse_args()
@@ -110,6 +135,61 @@ def main() -> None:
         context_threshold=args.context_threshold,
     )
 
+    # Phase 3, étape 4 : gate répondabilité contre ancien gate cosinus.
+    # Calibration d'abord, sans regarder le test : scores calculés une
+    # fois par question (seuil -infini = tout passe, réponses calculées),
+    # seuil calibré sur ces scores, métriques rejouées au seuil gelé.
+    ce_metrics = ce_results = ce_test_metrics = ce_test_results = None
+    ce_enabled = None
+    ce_threshold = None
+    if args.answerability:
+        scorer = FastEmbedAnswerabilityScorer()
+        _, ce_scored_results = evaluate(
+            index,
+            embedder,
+            calibration_cases,
+            k=args.k,
+            threshold=args.threshold,
+            context_threshold=args.context_threshold,
+            answerability_scorer=scorer,
+            answerability_threshold=float("-inf"),
+        )
+        ce_threshold = round(
+            calibrate_answerability_threshold(ce_scored_results), 3
+        )
+        ce_metrics, ce_results = replay_answerability(
+            ce_scored_results,
+            ce_threshold,
+            cosine_threshold=args.threshold,
+            context_threshold=args.context_threshold,
+        )
+        # Règle d'activation fixée avant mesure, sur la calibration seule.
+        ce_enabled = (
+            ce_metrics.refusal_f1 > metrics.refusal_f1
+            and ce_metrics.false_refusals <= metrics.false_refusals
+        )
+        # Seuil gelé, puis mesure sur le test (scores calculés une fois).
+        ce_test_metrics, ce_test_results = evaluate(
+            index,
+            embedder,
+            test_cases,
+            k=args.k,
+            threshold=args.threshold,
+            context_threshold=args.context_threshold,
+            answerability_scorer=scorer,
+            answerability_threshold=ce_threshold,
+        )
+        if ce_threshold != DEFAULT_ANSWERABILITY_THRESHOLD or (
+            ce_enabled != DEFAULT_ANSWERABILITY_ENABLED
+        ):
+            print(
+                "ATTENTION : constantes du code à mettre à jour — seuil "
+                f"calibré {ce_threshold:.3f} (code : "
+                f"{DEFAULT_ANSWERABILITY_THRESHOLD:.3f}), activation par "
+                f"défaut selon la règle : {ce_enabled} (code : "
+                f"{DEFAULT_ANSWERABILITY_ENABLED})"
+            )
+
     for label, m in (
         (f"contexte couplé ≥ {baseline_metrics.context_threshold:.3f}, "
          f"refus {baseline_metrics.threshold:.3f}", baseline_metrics),
@@ -119,6 +199,15 @@ def main() -> None:
          calibrated_metrics),
         (f"TEST, seuils gelés refus {test_metrics.threshold:.3f} "
          f"contexte {test_metrics.context_threshold:.3f}", test_metrics),
+    ) + tuple(
+        (label, m)
+        for label, m in (
+            (f"calibration, gate répondabilité seuil {ce_threshold:.3f}",
+             ce_metrics),
+            (f"TEST, gate répondabilité seuil gelé {ce_threshold:.3f}",
+             ce_test_metrics),
+        )
+        if m is not None
     ):
         print(
             f"[{label}] hit@1 {m.hit_at_1:.3f}  hit@{args.k} {m.hit_at_k:.3f}  "
@@ -129,22 +218,38 @@ def main() -> None:
             f"citations exactes {m.citation_accuracy:.3f}"
         )
 
-    print("\nDétail calibration (score, décision, rang du bon document) :")
-    for result in results:
+    ce_by_question = {
+        r.case.question: r for r in (ce_results or []) + (ce_test_results or [])
+    }
+
+    def detail(result) -> str:
         expected = result.case.expected_source or "hors corpus"
         score = "—" if result.best_score is None else f"{result.best_score:.3f}"
-        print(
-            f"  {score}  {'refus  ' if result.refused else 'réponse'}  "
+        line = (
+            f"  cos {score}  {'refus  ' if result.refused else 'réponse'}  "
             f"rang {result.rank or '—'}  [{expected}] {result.case.question}"
         )
+        ce = ce_by_question.get(result.case.question)
+        if ce is not None and ce.answerability_score is not None:
+            line += (
+                f"  | répondabilité {ce.answerability_score:.3f} -> "
+                f"{'refus' if ce.refused else 'réponse'}"
+            )
+        return line
+
+    print("\nDétail calibration (score, décision, rang du bon document) :")
+    for result in results:
+        print(detail(result))
 
     print("\nDétail TEST (seuils gelés) :")
     for result in test_results:
-        expected = result.case.expected_source or "hors corpus"
-        score = "—" if result.best_score is None else f"{result.best_score:.3f}"
+        print(detail(result))
+
+    if ce_enabled is not None:
         print(
-            f"  {score}  {'refus  ' if result.refused else 'réponse'}  "
-            f"rang {result.rank or '—'}  [{expected}] {result.case.question}"
+            "\nGate répondabilité : seuil calibré sur la calibration "
+            f"{ce_threshold:.3f}, activation par défaut selon la règle "
+            f"fixée avant mesure : {'oui' if ce_enabled else 'non'}"
         )
 
     if args.output:
@@ -153,6 +258,11 @@ def main() -> None:
             baseline_metrics=baseline_metrics,
             test_metrics=test_metrics,
             test_results=test_results,
+            answerability_metrics=ce_metrics,
+            answerability_results=ce_results,
+            answerability_test_metrics=ce_test_metrics,
+            answerability_test_results=ce_test_results,
+            answerability_enabled_default=ce_enabled,
         )
         args.output.parent.mkdir(parents=True, exist_ok=True)
         args.output.write_text(report, encoding="utf-8")

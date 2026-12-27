@@ -2,8 +2,8 @@
 
 Projet personnel de Yassine Elfoughali, construit en un sprint d'une
 semaine (17–23 décembre 2026), une brique testée par jour, puis amélioré
-en « phase 2 » : chaque amélioration est jugée avant/après sur le jeu
-d'évaluation, chiffres mesurés uniquement.
+en « phase 2 » puis « phase 3 » : chaque amélioration est jugée
+avant/après sur le jeu d'évaluation, chiffres mesurés uniquement.
 
 Un employé pose une question en langage naturel ; l'assistant répond
 uniquement à partir des documents internes fournis, cite ses sources
@@ -14,8 +14,9 @@ télétravail, mutuelle, sécurité…) : aucune donnée réelle.
 
 ## Lancer la démo
 
-Avec Docker (le modèle d'embeddings et l'index sont préparés pendant le
-build, le conteneur démarre sans réseau) :
+Avec Docker (les modèles — embeddings et cross-encoder de
+répondabilité — et l'index sont préparés pendant le build, le conteneur
+démarre sans réseau) :
 
 ```bash
 docker compose up --build
@@ -34,8 +35,11 @@ PYTHONPATH=src .venv/bin/python scripts/serve.py   # chat sur http://127.0.0.1:8
 Autres entrées : `scripts/search.py` (recherche top-k avec scores),
 `scripts/ask.py` (réponse citée ou refus), `scripts/evaluate.py`
 (métriques sur les 80 questions étiquetées : 40 de calibration, 40 de test). Le premier lancement sans
-Docker télécharge le modèle d'embeddings (mise en cache locale) ; les
-tests n'en ont pas besoin (baseline lexicale déterministe).
+Docker télécharge les modèles (embeddings, puis le cross-encoder de
+répondabilité ~0,57 Go, activé par défaut depuis la phase 3 ;
+`--no-answerability` sur `ask.py`/`serve.py` revient à l'ancien gate
+cosinus sans le télécharger) ; les tests n'en ont pas besoin (baseline
+lexicale et faux scorer déterministes).
 
 Transcription réelle de la démo, y compris un cas qui échoue encore :
 [`docs/demo.md`](docs/demo.md).
@@ -55,10 +59,14 @@ question
   → recherche hybride top-k        retrieval.py   (sémantique cosinus +
                                                    lexical BM25, fusionnés
                                                    par Reciprocal Rank Fusion)
-  → décision de refus AVANT        refusal.py     (refus : meilleur score
-    génération                                    ≥ 0,36 calibré ; contexte
-                                                  donné au générateur ≥ 0,20,
-                                                  seuils découplés)
+  → décision de refus AVANT        answerability.py (phase 3 : cross-encoder
+    génération                                    multilingue local lit
+                                                  question+passage ensemble,
+                                                  meilleur score ≥ −3,443
+                                                  calibré ; ancien gate
+                                                  cosinus ≥ 0,36 dans
+                                                  refusal.py, contexte donné
+                                                  au générateur ≥ 0,20)
   → génération citée               generation.py  (extractive par défaut ;
                                                    prompt strict prêt pour
                                                    brancher un LLM)
@@ -91,11 +99,24 @@ chaîne (`search_chunks` → `answer_question`), rien n'est dupliqué.
   Fusion (rangs, pas scores : un cosinus et un score BM25 ne sont pas
   comparables, et RRF n'a aucun poids à régler). Le seuil de refus
   continue de comparer le score cosinus, seul score calibré.
-- **Refus décidé avant la génération**, sur le meilleur score de
-  recherche, avec un seuil calibré sur des questions étiquetées (pas
-  choisi au feeling). Si le seuil n'est pas atteint, le générateur n'est
-  pas appelé du tout : un modèle ne peut pas halluciner une réponse qu'on
-  ne lui demande pas.
+- **Refus décidé avant la génération**, avec un seuil calibré sur des
+  questions étiquetées (pas choisi au feeling). Si le seuil n'est pas
+  atteint, le générateur n'est pas appelé du tout : un modèle ne peut
+  pas halluciner une réponse qu'on ne lui demande pas.
+- **Contrôle de répondabilité par modèle** (phase 3, étape 4) : le
+  seuil cosinus mesurait la proximité de sujet, pas la présence de la
+  réponse (7 pièges sur 8 répondus à tort sur le test). Un cross-encoder
+  multilingue local (`BAAI/bge-reranker-v2-m3-int8`, ONNX INT8 via
+  fastembed, ~0,57 Go, Apache-2.0) lit maintenant la question et chaque
+  passage récupéré *ensemble* et note chaque paire ; on répond seulement
+  si le meilleur score atteint −3,443, seuil calibré sur le jeu de
+  calibration uniquement. Recherche, contexte (cosinus ≥ 0,20) et
+  génération inchangés : seule la décision de refus change de base.
+  Score de pertinence apprise (famille reranking), pas une preuve
+  logique que la réponse est dans le passage. Activé par défaut dans le
+  CLI et le serveur selon une règle fixée avant la mesure (voir
+  résultats) ; `--no-answerability` revient à l'ancien gate cosinus,
+  et `answer_question` sans scorer injecté garde l'ancien comportement.
 - **Seuils de refus et de contexte découplés** (phase 2, étape 2) : le
   refus compare le meilleur score à 0,36 ; une fois le refus passé, les
   passages dès 0,20 sont donnés au générateur. Avant, le même seuil 0,36
@@ -111,16 +132,19 @@ chaîne (`search_chunks` → `answer_question`), rien n'est dupliqué.
   prépare le branchement d'un LLM sur la même interface, avec un prompt
   strict ; le choix du fournisseur (API hébergée vs modèle local) est
   une décision coût/confidentialité explicite, pas encore prise.
-- **Transparence** : l'API expose `refused`, `best_score`, `threshold`
-  et `context_threshold`, et l'interface affiche les passages retenus
-  avec leurs scores. En cas de refus, les sources sont vides, pour ne
-  pas laisser croire que des passages hors sujet fondent la réponse.
+- **Transparence** : l'API expose `refused`, `best_score`, `threshold`,
+  `context_threshold` et, quand le gate répondabilité décide,
+  `answerability_score` / `answerability_threshold` ; l'interface motive
+  le refus avec le gate qui a réellement décidé et affiche les passages
+  retenus avec leurs scores. En cas de refus, les sources sont vides,
+  pour ne pas laisser croire que des passages hors sujet fondent la
+  réponse.
 - **Docker** : image `python:3.12-slim`, utilisateur non-root, modèle et
   index embarqués au build (démarrage rapide, hors ligne ; image plus
   lourde en échange). Pour un vrai déploiement on séparerait image
   applicative légère et modèle/index en volume.
 
-## Résultats mesurés (phase 2, étape 3, 2026-12-26)
+## Résultats mesurés (phase 3, étape 4, 2026-12-27 ; historique phase 2 ci-dessous)
 
 Jeu élargi à 80 questions étiquetées, calibration et mesure séparées :
 les 40 questions d'origine (32 dans le corpus, 8 hors corpus) sont le jeu
@@ -154,6 +178,37 @@ le test détruirait le seul chiffre honnête du projet. La suite logique
 serait un contrôle de répondabilité par modèle, à mesurer comme une
 brique à part.
 
+Phase 3, étape 4 (2026-12-27) : contrôle de répondabilité par modèle,
+jugé avant/après à recherche, contexte et génération inchangés. Seuil
+cross-encoder calibré sur la calibration uniquement (balayage, optimum
+F1, candidat médian arrondi : −3,443), gelé, puis mesuré sur le test.
+Règle d'activation fixée avant la mesure : activer par défaut seulement
+si le F1 du refus sur la calibration est strictement meilleur que
+l'ancien (0,769) sans plus de refus à tort que l'ancien (0) — remplie
+(1,000 et 0), donc gate activé par défaut dans le CLI et le serveur.
+
+| Jeu et gate | Précision refus | Rappel refus | F1 refus | Réponses à tort | Refus à tort | Réponses exactes | Citations exactes |
+|---|---|---|---|---|---|---|---|
+| Calibration, ancien gate cosinus | 100 % | 62,5 % | 0,769 | 3 | 0 | 90,6 % | 96,9 % |
+| Calibration, nouveau gate | 100 % | 100 % | 1,000 | 0 | 0 | 90,6 % | 96,9 % |
+| Test, ancien gate cosinus | 50,0 % | 12,5 % | 0,200 | 7 | 1 | 75,0 % | 90,6 % |
+| **Test, nouveau gate** | **85,7 %** | **75,0 %** | **0,800** | **2** | **1** | **78,1 %** | **93,8 %** |
+
+Lecture honnête : le nouveau gate refuse 6 des 8 pièges du test (dont
+cantine −3,823, prime de Noël, crèche, voiture de fonction) et accepte
+la question valide que le cosinus refusait (parking vélo, cosinus 0,327
+mais répondabilité 1,178) ; le cas historique « congés pour mon
+mariage » (cosinus 0,548) est enfin refusé (−3,562 < −3,443, de peu).
+Restent 2 réponses à tort — déménagement (−2,675) et télétravail depuis
+l'étranger (−2,325), les pièges les plus proches d'un vrai sujet du
+corpus — et 1 refus à tort, le verrouillage automatique du poste
+(−4,961), dont le bon document n'était de toute façon pas dans le top-5
+récupéré : le gate ne peut pas valider un passage absent. La marge de
+calibration est mince (pire valide −3,324, meilleur piège −3,562) et le
+jeu de test avait déjà motivé le choix de cette brique : il n'est plus
+vierge pour le choix d'architecture, même si le seuil n'y a pas été
+réglé. Détail par question dans [`docs/evaluation.md`](docs/evaluation.md).
+
 Historique phase 2, étape 1 (2026-12-24) : hybride BM25 + sémantique
 contre sémantique seule, même seuil couplé 0,36 — hit@1 78,1 % dans les
 deux cas, MRR 0,872 → 0,883, F1 refus 0,769, réponses exactes 84,4 %.
@@ -166,19 +221,22 @@ Historique étape 6 (2026-12-22) : refus F1 0,545 au seuil provisoire
 - Calibration et mesure sont séparées depuis l'étape 3, mais les
   questions de test sont écrites par l'auteur à partir du même corpus
   fictif, pas par de vrais utilisateurs, et elles sont plus dures côté
-  hors corpus (8 pièges proches du sujet sur 8). Le F1 de refus mesuré
-  sur le test (0,200) est le chiffre à citer, pas le 0,769 de calibration.
-- Un seuil sur le score seul ne distingue pas « proche du sujet » de
-  « la réponse est dans le document » : « congés pour mon mariage »
-  (0,548) reçoit une réponse citée mais à côté, et sur le jeu de test
-  7 pièges sur 8 passent le seuil (jusqu'à 0,630 pour le déménagement). Un contrôle lexical de
-  répondabilité (part des mots de la question présents dans les passages
-  gardés) a été mesuré le 2026-12-25 et écarté : il attraperait
-  « salaire moyen » et « cours de l'action » (1 mot sur 5 présent) mais
-  refuserait aussi des questions valides (anglais 0/5, visiteur 1/6), et
-  ne verrait pas « mariage » (3/3, le mot existe dans mutuelle-sante.md).
-  Un vrai contrôle demanderait un modèle de répondabilité/entailment,
-  pas un comptage de mots.
+  hors corpus (8 pièges proches du sujet sur 8). Depuis la phase 3, le
+  test avait en plus motivé le choix du contrôle de répondabilité : il
+  n'est plus vierge pour le choix d'architecture, même si le seuil
+  −3,443 n'y a pas été réglé. Le F1 de refus à citer est celui du test
+  avec le nouveau gate (0,800), pas le 1,000 de calibration.
+- Le contrôle de répondabilité par modèle (phase 3) réduit le défaut
+  sans l'effacer : 2 pièges du test passent encore (déménagement,
+  télétravail depuis l'étranger), la marge de calibration du seuil est
+  mince (0,24 entre pire valide et meilleur piège), et le score est une
+  pertinence apprise, pas une preuve d'entailment. Le contrôle lexical
+  mesuré le 2026-12-25 reste écarté pour les raisons notées au journal
+  (il refusait des questions valides reformulées et ne voyait pas
+  « mariage »). Coût assumé : un deuxième modèle local (~0,57 Go) et une
+  inférence cross-encoder par passage récupéré, là où le seuil cosinus
+  était gratuit ; `--no-answerability` permet de comparer ou de s'en
+  passer.
 - Génération extractive : fidèle mais parfois maladroite (phrase voisine
   incluse, pas de reformulation ni de synthèse multi-documents).
 - PDF scannés sans texte : pages vides, il faudrait de l'OCR (hors MVP).
@@ -215,8 +273,15 @@ Phase 2 (améliorations mesurées, une brique par jour) :
   (hit@1 93,8 %, MRR 0,944, mais F1 refus 0,200 : le seuil seul ne suffit
   pas contre les pièges proches du sujet).
 
+Phase 3 :
+
+- [x] Étape 4 — Contrôle de répondabilité par modèle : cross-encoder
+  multilingue local, seuil −3,443 calibré sur la calibration, F1 du
+  refus sur le test 0,200 → 0,800 (2 réponses à tort restantes, 1 refus
+  à tort), activé par défaut selon la règle fixée avant mesure.
+
 Chaque étape, ses mesures et ce qu'il faut savoir défendre en entretien
-sont notés dans [`docs/journal.md`](docs/journal.md). 70 tests unitaires,
+sont notés dans [`docs/journal.md`](docs/journal.md). 88 tests unitaires,
 verts, sans téléchargement de modèle :
 
 ```bash
@@ -225,11 +290,13 @@ PYTHONPATH=src .venv/bin/python -m unittest discover -s tests -v
 
 ## Suite possible (à mesurer, pas à supposer)
 
-Contrôle de répondabilité par modèle pour les pièges proches du sujet
-(le défaut mesuré à l'étape 3), puis — seulement après choix explicite —
-fine-tuning des embeddings sur des paires question/document, agent IA
-réutilisant la brique RAG, ou dashboard Power BI. Tout nouveau réglage
-devra se calibrer sur le jeu de calibration et se mesurer sur le test,
-ou sur un nouveau jeu de test si celui-ci a servi à décider. Branchement d'un LLM sur `build_prompt` reste
+Le contrôle de répondabilité est fait (phase 3, étape 4) ; ses 2 pièges
+restants et sa marge de calibration mince désignent la suite possible :
+un nouveau jeu de test vierge (celui-ci a servi à décider), un modèle
+d'entailment comparé au cross-encoder, ou le reranking du top-k par le
+même cross-encoder (le verrouillage du poste sort du top-5). Puis —
+seulement après choix explicite — fine-tuning des embeddings sur des
+paires question/document, agent IA réutilisant la brique RAG, ou
+dashboard Power BI. Branchement d'un LLM sur `build_prompt` reste
 possible. Chaque amélioration se juge sur le jeu d'évaluation,
-avant/après.
+avant/après, seuil calibré sur la calibration uniquement.

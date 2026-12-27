@@ -172,7 +172,10 @@ class TestAskCli(unittest.TestCase):
                 # Seuil bas : la baseline lexicale des tests ne produit pas
                 # les mêmes scores que le modèle multilingue réel.
                 code = ask_cli.main(
+                    # --no-answerability : ces tests jugent l'ancien gate
+                    # cosinus, sans télécharger le cross-encoder.
                     ["--index-dir", tmp, "--threshold", "0.01",
+                     "--no-answerability",
                      "jours", "de", "congés", "payés"],
                     embedder=embedder,
                 )
@@ -188,6 +191,7 @@ class TestAskCli(unittest.TestCase):
             with redirect_stdout(stdout):
                 code = ask_cli.main(
                     ["--index-dir", tmp, "--threshold", "0.99",
+                     "--no-answerability",
                      "jours", "de", "congés"],
                     embedder=embedder,
                 )

@@ -1,5 +1,14 @@
 """Assistant documentaire d'entreprise (RAG)."""
 
+from .answerability import (
+    DEFAULT_ANSWERABILITY_ENABLED,
+    DEFAULT_ANSWERABILITY_MODEL,
+    DEFAULT_ANSWERABILITY_THRESHOLD,
+    AnswerabilityDecision,
+    AnswerabilityScorer,
+    FastEmbedAnswerabilityScorer,
+    decide_answerability,
+)
 from .documents import (
     Chunk,
     Page,
@@ -14,10 +23,13 @@ from .evaluation import (
     CaseResult,
     EvalCase,
     Metrics,
+    calibrate_answerability_threshold,
     calibrate_threshold,
     evaluate,
     format_report,
     load_dataset,
+    replay_answerability,
+    split_dataset,
 )
 from .generation import (
     Answer,
@@ -37,6 +49,13 @@ from .retrieval import format_results, search_chunks
 
 __all__ = [
     "Answer",
+    "AnswerabilityDecision",
+    "AnswerabilityScorer",
+    "DEFAULT_ANSWERABILITY_ENABLED",
+    "DEFAULT_ANSWERABILITY_MODEL",
+    "DEFAULT_ANSWERABILITY_THRESHOLD",
+    "FastEmbedAnswerabilityScorer",
+    "decide_answerability",
     "Chunk",
     "ExtractiveGenerator",
     "Generation",
@@ -61,8 +80,11 @@ __all__ = [
     "CaseResult",
     "EvalCase",
     "Metrics",
+    "calibrate_answerability_threshold",
     "calibrate_threshold",
     "evaluate",
     "format_report",
     "load_dataset",
+    "replay_answerability",
+    "split_dataset",
 ]

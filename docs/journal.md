@@ -513,3 +513,104 @@ Suite : la feuille de route phase 2 (étapes 1 à 3) est terminée. Étape 4
 seulement après le choix explicite de Yassine : contrôle de répondabilité
 par modèle, fine-tuning des embeddings, agent IA réutilisant la brique
 RAG, dashboard Power BI — ou pause.
+
+## 2026-12-27 — Phase 3, étape 4 : contrôle de répondabilité par modèle
+
+- Le défaut désigné par l'étape 3 : le seuil cosinus 0,36 laisse passer
+  7 pièges proches du sujet sur 8 dans le jeu de test (F1 du refus
+  0,200), parce que la similarité mesure la proximité de sujet, pas la
+  présence de la réponse. Le comptage de mots avait été mesuré et écarté
+  à l'étape 2. Brique choisie explicitement par Yassine le 2026-12-27 :
+  un contrôle de répondabilité par modèle, dans ce dépôt, pas un nouveau
+  projet.
+- `answerability.py` : un cross-encoder multilingue local
+  (`BAAI/bge-reranker-v2-m3-int8`, ONNX INT8 via fastembed, ~0,57 Go,
+  Apache-2.0 d'après le catalogue fastembed installé) lit la question et
+  chaque passage récupéré *ensemble* — contrairement aux embeddings, qui
+  encodent question et passages séparément — et note chaque paire. On
+  répond seulement si le meilleur score sur le top-k atteint le seuil
+  calibré. Honnêteté sur la nature du score : une pertinence apprise sur
+  des données de reranking, pas une preuve logique d'entailment ; il peut
+  encore se tromper dans les deux sens, et la mesure ci-dessous le montre.
+  Interface injectable (`AnswerabilityScorer`) : les tests utilisent un
+  faux scorer déterministe, aucun téléchargement ; le vrai modèle est
+  chargé paresseusement, cache `FASTEMBED_CACHE_PATH` comme les embeddings.
+- Une seule variable change : recherche hybride, contexte cosinus ≥ 0,20
+  et génération extractive inchangés, donc hit@k/MRR identiques par
+  construction. Deux conséquences voulues : un piège à cosinus élevé peut
+  être refusé, et une vraie question sous 0,36 peut être acceptée — si
+  alors aucun passage n'atteint le contexte 0,20, le passage au meilleur
+  score cross-encoder devient le contexte (jamais zéro passage). En cas
+  de refus, générateur non appelé et sources vides, comme avant.
+  `answer_question` sans scorer injecté garde l'ancien gate cosinus ;
+  CLI (`ask.py`) et serveur (`serve.py`) injectent le vrai modèle selon
+  `--answerability` / `--no-answerability`, l'API expose
+  `answerability_score` / `answerability_threshold` et motive le refus
+  avec le gate qui a décidé.
+- Méthode : scores calculés une fois par question ; seuil calibré
+  uniquement sur les 40 questions de calibration (balayage, optimum du
+  F1 du refus, candidat médian de l'intervalle optimal arrondi à
+  3 décimales : −3,443), gelé, puis mesuré sur les 40 de test. Règle
+  d'activation fixée *avant* la mesure : activer par défaut seulement si,
+  sur la calibration, le F1 du refus est strictement meilleur que
+  l'ancien (0,769) et les refus à tort pas plus nombreux que l'ancien (0).
+- Mesuré le 2026-12-27, corpus fictif de 18 chunks, top-5. Calibration :
+  ancien gate F1 0,769 (3 réponses à tort, 0 refus à tort), nouveau gate
+  F1 1,000 (0 et 0), réponses exactes 90,6 % et citations 96,9 %
+  inchangées — règle remplie, gate activé par défaut dans le CLI et le
+  serveur. Test, seuil gelé : F1 du refus 0,200 → 0,800 (précision
+  50,0 % → 85,7 %, rappel 12,5 % → 75,0 %), réponses à tort 7 → 2, refus
+  à tort 1 → 1, réponses exactes 75,0 % → 78,1 %, citations 90,6 % →
+  93,8 %. Rapport : `docs/evaluation.md`, section phase 3, détail par
+  question avec les deux gates côte à côte.
+- Lecture honnête, cas par cas. Gagnés : 6 pièges du test refusés (dont
+  cantine −3,823, prime de Noël −6,017, crèche, voiture de fonction), le
+  cas historique « congés pour mon mariage » enfin refusé (−3,562 <
+  −3,443, cosinus 0,548 — vérifié en CLI), et la question valide que le
+  cosinus refusait acceptée (parking vélo, cosinus 0,327, répondabilité
+  1,178, réponse citée vérifiée en CLI). Restent : 2 réponses à tort,
+  déménagement (−2,675, cosinus 0,630) et télétravail depuis l'étranger
+  (−2,325) — les pièges les plus proches d'un vrai sujet du corpus, le
+  modèle les juge encore assez pertinents ; et 1 refus à tort, le
+  verrouillage automatique du poste (−4,961), dont le bon document
+  n'était de toute façon pas dans le top-5 récupéré : un gate de
+  répondabilité ne peut pas valider un passage absent, c'est un problème
+  de recherche (reranking du top-k serait la brique suivante possible).
+  La marge de calibration est mince : pire question valide −3,324
+  (ordinateur en panne), meilleur piège −3,562 (mariage), soit 0,24
+  d'écart — le F1 de calibration 1,000 est optimiste, le chiffre à citer
+  est le 0,800 du test.
+- Limite de méthode à annoncer : le jeu de test avait déjà motivé le
+  choix de cette brique (son F1 de 0,200 est la raison d'être de
+  l'étape), donc il n'est plus vierge pour le choix d'architecture, même
+  si le seuil n'y a pas été réglé et si l'activation a été décidée sur la
+  calibration seule. Corpus et questions synthétiques, écrits par
+  l'auteur ; 8 questions hors corpus par jeu, une question vaut 12,5
+  points de rappel du refus.
+- Coût assumé : un deuxième modèle local (~0,57 Go, pré-téléchargé au
+  build dans le Dockerfile puisque le gate est le défaut ; image non
+  construite ici, Docker absent de la machine — comme à l'étape 7, le
+  premier `docker compose up --build` reste à confirmer) et une
+  inférence cross-encoder par passage récupéré, là où le seuil cosinus
+  était gratuit. `--no-answerability` permet de comparer ou de s'en
+  passer, sans télécharger le modèle.
+- Tests : 18 nouveaux (piège à cosinus élevé refusé sans appel au
+  générateur, vraie question à cosinus bas acceptée, repli de contexte
+  jamais zéro passage, contexte inchangé, calibration qui sépare, rejeu
+  des métriques sans relancer le modèle, chargement paresseux et cache,
+  API et CLI avec faux scorer), 88 au total, verts, sans téléchargement.
+
+À défendre en entretien : pourquoi un cross-encoder lit question et
+passage ensemble là où les embeddings les encodent séparément, et ce que
+ça change pour distinguer « proche du sujet » de « la réponse est là » ;
+pourquoi le score reste une pertinence apprise et pas une preuve
+d'entailment ; comment on calibre un seuil sur la calibration, on le
+gèle, et on décide l'activation par une règle fixée avant de regarder le
+test ; comment annoncer le F1 du test (0,800) plutôt que celui de
+calibration (1,000), avec les 2 pièges restants et la marge mince ; et
+le prix du gate (modèle, latence) contre le seuil cosinus gratuit.
+
+Suite : seulement après le choix explicite de Yassine — nouveau jeu de
+test vierge, reranking du top-k par le même cross-encoder, modèle
+d'entailment comparé, fine-tuning des embeddings, agent IA réutilisant
+la brique RAG, dashboard Power BI — ou pause.

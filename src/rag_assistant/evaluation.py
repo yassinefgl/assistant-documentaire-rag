@@ -30,6 +30,18 @@ et on mesure sur le jeu de test aux seuils gelés : c'est ce chiffre-là
 qui est honnête, même s'il est moins flatteur. Limite qui reste : les
 questions de test sont écrites par l'auteur du projet à partir du même
 corpus fictif, pas par de vrais utilisateurs.
+
+Phase 3, étape 4 : le contrôle de répondabilité par modèle
+(`answerability.py`) est jugé avant/après contre l'ancien gate cosinus,
+même recherche, même contexte, même génération. Le seuil cross-encoder
+est calibré sur la calibration uniquement (balayage, optimum F1,
+candidat médian), gelé, puis mesuré sur le test. Limite nouvelle à
+annoncer : le jeu de test avait déjà motivé le choix de cette brique
+(son F1 refus de 0,200 est la raison d'être de l'étape), donc il n'est
+plus vierge pour le choix d'architecture, même si aucun seuil n'y a été
+réglé. Les scores cross-encoder sont calculés une fois par question :
+la calibration rejoue les décisions à partir des scores enregistrés
+(`replay_answerability`) au lieu de relancer le modèle à chaque seuil.
 """
 
 from __future__ import annotations
@@ -40,6 +52,10 @@ import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
 
+from .answerability import (
+    DEFAULT_ANSWERABILITY_THRESHOLD,
+    AnswerabilityScorer,
+)
 from .embeddings import Embedder
 from .generation import answer_question
 from .index import VectorIndex
@@ -73,6 +89,9 @@ class CaseResult:
     answer_ok: bool | None  # termes attendus présents, None si hors corpus
     citation_ok: bool | None  # bonne citation, None si hors corpus
     top_source: str | None  # document classé premier par la recherche
+    # Meilleur score cross-encoder (phase 3), None si le gate cosinus a
+    # décidé ou si aucun passage n'a été récupéré.
+    answerability_score: float | None = None
 
 
 @dataclass(frozen=True)
@@ -94,6 +113,8 @@ class Metrics:
     false_refusals: int  # refusé alors que la réponse était dans le corpus
     answer_accuracy: float  # termes attendus présents dans la réponse
     citation_accuracy: float
+    # Seuil de répondabilité appliqué (phase 3), None si gate cosinus.
+    answerability_threshold: float | None = None
 
 
 def load_dataset(path: str | Path) -> list[EvalCase]:
@@ -158,13 +179,20 @@ def evaluate(
     threshold: float = DEFAULT_REFUSAL_THRESHOLD,
     context_threshold: float = DEFAULT_CONTEXT_THRESHOLD,
     hybrid: bool = True,
+    answerability_scorer: AnswerabilityScorer | None = None,
+    answerability_threshold: float = DEFAULT_ANSWERABILITY_THRESHOLD,
 ) -> tuple[Metrics, list[CaseResult]]:
     """Fait tourner la vraie chaîne (recherche + refus + génération) sur le jeu.
 
-    Les paramètres servent aux mesures avant/après de la phase 2, au même
-    seuil de refus : `hybrid=False` pour juger la recherche hybride
-    (étape 1), `context_threshold=threshold` pour juger le découplage du
-    seuil de contexte (étape 2, l'ancien comportement couplé).
+    Les paramètres servent aux mesures avant/après, à recherche et
+    contexte inchangés : `hybrid=False` pour juger la recherche hybride
+    (phase 2, étape 1), `context_threshold=threshold` pour juger le
+    découplage du seuil de contexte (étape 2, l'ancien comportement
+    couplé), `answerability_scorer` injecté pour juger le contrôle de
+    répondabilité par modèle contre l'ancien gate cosinus (phase 3,
+    étape 4). Avec un scorer, chaque question est notée une fois par le
+    modèle et le meilleur score est enregistré dans `CaseResult`, ce qui
+    permet de calibrer/rejouer les seuils sans relancer l'inférence.
     """
     results: list[CaseResult] = []
     for case in cases:
@@ -174,6 +202,8 @@ def evaluate(
             found,
             threshold=threshold,
             context_threshold=context_threshold,
+            answerability_scorer=answerability_scorer,
+            answerability_threshold=answerability_threshold,
         )
         rank = None
         if case.in_corpus:
@@ -208,9 +238,30 @@ def evaluate(
                     )
                 ),
                 top_source=found[0].chunk.source if found else None,
+                answerability_score=answer.answerability_score,
             )
         )
-    return _metrics(results, threshold, min(context_threshold, threshold)), results
+    # Avec le gate répondabilité, le contexte effectif est le seuil de
+    # contexte tel quel (pas plafonné au seuil cosinus, qui ne décide
+    # plus) ; sans scorer, l'ancien plafonnement de decide_refusal.
+    effective_context = (
+        context_threshold
+        if answerability_scorer is not None
+        else min(context_threshold, threshold)
+    )
+    return (
+        _metrics(
+            results,
+            threshold,
+            effective_context,
+            answerability_threshold=(
+                answerability_threshold
+                if answerability_scorer is not None
+                else None
+            ),
+        ),
+        results,
+    )
 
 
 def _refusal_counts(results: list[CaseResult]) -> tuple[int, int, int]:
@@ -226,7 +277,10 @@ def _f1(precision: float, recall: float) -> float:
 
 
 def _metrics(
-    results: list[CaseResult], threshold: float, context_threshold: float
+    results: list[CaseResult],
+    threshold: float,
+    context_threshold: float,
+    answerability_threshold: float | None = None,
 ) -> Metrics:
     in_corpus = [r for r in results if r.case.in_corpus]
     n_in = len(in_corpus)
@@ -261,42 +315,42 @@ def _metrics(
         citation_accuracy=(
             sum(1 for r in in_corpus if r.citation_ok) / n_in if n_in else 0.0
         ),
+        answerability_threshold=answerability_threshold,
     )
 
 
-def calibrate_threshold(results: list[CaseResult]) -> float:
-    """Choisit le seuil qui maximise le F1 du refus sur les scores observés.
+def _calibrate_from_scores(
+    scored: list[tuple[float, bool]], default: float
+) -> float:
+    """Seuil maximisant le F1 du refus, à partir de (score, dans le corpus).
 
-    Candidats : les milieux entre scores triés (tout seuil entre deux scores
-    voisins donne les mêmes décisions, le milieu est le plus robuste), plus
-    un candidat sous le plus petit score et un au-dessus du plus grand. À F1
-    égal, on prend le candidat médian de l'intervalle optimal plutôt qu'un
-    bord, pour garder de la marge des deux côtés.
+    Candidats : les milieux entre scores triés (tout seuil entre deux
+    scores voisins donne les mêmes décisions, le milieu est le plus
+    robuste), plus un candidat sous le plus petit score et un au-dessus
+    du plus grand. À F1 égal, on prend le candidat médian de
+    l'intervalle optimal plutôt qu'un bord, pour garder de la marge des
+    deux côtés. Même méthode pour le cosinus (étape 6) et pour le score
+    cross-encoder (phase 3) : seule l'échelle du score change.
     """
-    scored = [r for r in results if r.best_score is not None]
     if not scored:
-        return DEFAULT_REFUSAL_THRESHOLD
-    scores = sorted({r.best_score for r in scored})
+        return default
+    scores = sorted({score for score, _ in scored})
     candidates = [scores[0] - 0.01]
     candidates += [(a + b) / 2 for a, b in zip(scores, scores[1:])]
     candidates.append(scores[-1] + 0.01)
 
     def f1_at(threshold: float) -> float:
         # Rejouer la décision de refus avec ce seuil, sans tout recalculer :
-        # on répond si et seulement si le meilleur score atteint le seuil.
-        replayed = [
-            CaseResult(
-                case=r.case,
-                best_score=r.best_score,
-                refused=r.best_score < threshold,
-                rank=r.rank,
-                answer_ok=r.answer_ok,
-                citation_ok=r.citation_ok,
-                top_source=r.top_source,
-            )
-            for r in scored
-        ]
-        true_refusals, false_answers, false_refusals = _refusal_counts(replayed)
+        # on répond si et seulement si le score atteint le seuil.
+        true_refusals = sum(
+            1 for score, in_corpus in scored if score < threshold and not in_corpus
+        )
+        false_answers = sum(
+            1 for score, in_corpus in scored if score >= threshold and not in_corpus
+        )
+        false_refusals = sum(
+            1 for score, in_corpus in scored if score < threshold and in_corpus
+        )
         precision = (
             true_refusals / (true_refusals + false_refusals)
             if true_refusals + false_refusals
@@ -314,6 +368,82 @@ def calibrate_threshold(results: list[CaseResult]) -> float:
     return optimal[len(optimal) // 2]
 
 
+def calibrate_threshold(results: list[CaseResult]) -> float:
+    """Choisit le seuil cosinus qui maximise le F1 du refus (étape 6)."""
+    scored = [
+        (r.best_score, r.case.in_corpus)
+        for r in results
+        if r.best_score is not None
+    ]
+    return _calibrate_from_scores(scored, DEFAULT_REFUSAL_THRESHOLD)
+
+
+def calibrate_answerability_threshold(results: list[CaseResult]) -> float:
+    """Choisit le seuil cross-encoder qui maximise le F1 du refus (phase 3).
+
+    À n'appeler que sur les résultats du jeu de *calibration* : calibrer
+    sur le test détruirait la mesure honnête, comme pour le cosinus.
+    """
+    scored = [
+        (r.answerability_score, r.case.in_corpus)
+        for r in results
+        if r.answerability_score is not None
+    ]
+    return _calibrate_from_scores(scored, DEFAULT_ANSWERABILITY_THRESHOLD)
+
+
+def replay_answerability(
+    results: list[CaseResult],
+    threshold: float,
+    cosine_threshold: float = DEFAULT_REFUSAL_THRESHOLD,
+    context_threshold: float = DEFAULT_CONTEXT_THRESHOLD,
+) -> tuple[Metrics, list[CaseResult]]:
+    """Rejoue le gate répondabilité à un autre seuil, sans relancer le modèle.
+
+    Condition d'exactitude : `results` doit venir d'une évaluation où le
+    gate laissait tout passer (seuil à -infini), donc où réponse et
+    citation ont été calculées pour chaque question. Le contexte donné
+    au générateur ne dépend pas du seuil de répondabilité (filtre cosinus
+    0,20, repli sur le meilleur passage), donc une question qui répond à
+    un seuil donné produit exactement la même réponse qu'au seuil
+    -infini, et une question refusée ne contient ni les termes attendus
+    ni la citation. Les scores cross-encoder, calculés une fois par
+    question, suffisent donc à mesurer n'importe quel seuil.
+    """
+    replayed: list[CaseResult] = []
+    for r in results:
+        refused = (
+            r.answerability_score is None or r.answerability_score < threshold
+        )
+        replayed.append(
+            CaseResult(
+                case=r.case,
+                best_score=r.best_score,
+                refused=refused,
+                rank=r.rank,
+                answer_ok=(
+                    None if not r.case.in_corpus else (r.answer_ok and not refused)
+                ),
+                citation_ok=(
+                    None
+                    if not r.case.in_corpus
+                    else (r.citation_ok and not refused)
+                ),
+                top_source=r.top_source,
+                answerability_score=r.answerability_score,
+            )
+        )
+    return (
+        _metrics(
+            replayed,
+            cosine_threshold,
+            context_threshold,
+            answerability_threshold=threshold,
+        ),
+        replayed,
+    )
+
+
 def _pct(value: float) -> str:
     return f"{value * 100:.1f} %".replace(".", ",")
 
@@ -328,6 +458,11 @@ def format_report(
     baseline_metrics: Metrics | None = None,
     test_metrics: Metrics | None = None,
     test_results: list[CaseResult] | None = None,
+    answerability_metrics: Metrics | None = None,
+    answerability_results: list[CaseResult] | None = None,
+    answerability_test_metrics: Metrics | None = None,
+    answerability_test_results: list[CaseResult] | None = None,
+    answerability_enabled_default: bool | None = None,
 ) -> str:
     """Rapport Markdown : chiffres, méthode, limites, détail par question.
 
@@ -337,7 +472,12 @@ def format_report(
     `baseline_metrics`, quand il est fourni, est la même évaluation avec
     le seuil de contexte couplé au seuil de refus (l'ancien comportement) :
     le rapport montre alors l'avant/après du découplage (phase 2, étape 2)
-    au lieu d'un chiffre isolé.
+    au lieu d'un chiffre isolé. Les paramètres `answerability_*`, quand
+    ils sont fournis, ajoutent l'avant/après du contrôle de répondabilité
+    par modèle (phase 3, étape 4) : calibration et test, ancien gate
+    cosinus contre nouveau gate cross-encoder au seuil calibré sur la
+    calibration, et la décision d'activation par défaut selon la règle
+    fixée avant mesure.
     """
     lines = [
         "# Rapport d'évaluation",
@@ -438,6 +578,85 @@ def format_report(
             "vaut environ 3 points.",
             "",
         ]
+    if answerability_metrics is not None:
+        seuil = answerability_metrics.answerability_threshold
+        seuil_txt = "—" if seuil is None else f"{seuil:.3f}".replace(".", ",")
+        lines += [
+            "## Phase 3, étape 4 : contrôle de répondabilité par modèle",
+            "",
+            "Ancien gate : meilleur score cosinus ≥ "
+            + f"{metrics.threshold:.2f}".replace(".", ",")
+            + ". Nouveau gate : un cross-encoder multilingue local "
+            "(`BAAI/bge-reranker-v2-m3-int8`, ONNX via fastembed) lit la "
+            "question et chaque passage récupéré ensemble et note chaque "
+            "paire ; on répond seulement si le meilleur score atteint le "
+            f"seuil calibré {seuil_txt}. Recherche hybride, contexte "
+            "cosinus ≥ "
+            + f"{metrics.context_threshold:.2f}".replace(".", ",")
+            + " et génération extractive inchangés : seule la décision de "
+            "refus change de base, donc hit@k/MRR sont identiques par "
+            "construction. Le score est une pertinence apprise (famille "
+            "reranking), pas une preuve logique que la réponse est dans "
+            "le passage.",
+            "",
+            "Méthode : scores cross-encoder calculés une fois par "
+            "question ; seuil calibré uniquement sur les 40 questions de "
+            "calibration (balayage, optimum du F1 du refus, candidat "
+            "médian de l'intervalle optimal, arrondi à 3 décimales), "
+            "gelé, puis mesuré sur les 40 questions de test. Le test ne "
+            "sert ni à choisir le seuil ni à décider l'activation.",
+            "",
+            "| Jeu et gate | Précision refus | Rappel refus | F1 refus | "
+            "Réponses à tort | Refus à tort | Réponses exactes | "
+            "Citations exactes |",
+            "|---|---|---|---|---|---|---|---|",
+        ]
+        rows = [
+            ("Calibration, ancien gate cosinus", metrics),
+            ("Calibration, nouveau gate répondabilité", answerability_metrics),
+        ]
+        if test_metrics is not None and answerability_test_metrics is not None:
+            rows += [
+                ("Test, ancien gate cosinus", test_metrics),
+                ("**Test, nouveau gate répondabilité**",
+                 answerability_test_metrics),
+            ]
+        for label, m in rows:
+            lines.append(
+                f"| {label} | {_pct(m.refusal_precision)} | "
+                f"{_pct(m.refusal_recall)} | "
+                f"{m.refusal_f1:.3f}".replace(".", ",")
+                + f" | {m.false_answers} | {m.false_refusals} | "
+                f"{_pct(m.answer_accuracy)} | {_pct(m.citation_accuracy)} |"
+            )
+        lines += [
+            "",
+            "Règle d'activation fixée avant la mesure : activer le "
+            "nouveau gate par défaut seulement si, sur la calibration, "
+            "son F1 du refus est strictement meilleur que l'ancien "
+            + f"({metrics.refusal_f1:.3f}".replace(".", ",")
+            + ") et que ses refus à tort ne dépassent pas l'ancien "
+            f"({metrics.false_refusals}). Résultat sur la calibration : "
+            + f"F1 {answerability_metrics.refusal_f1:.3f}".replace(".", ",")
+            + f", {answerability_metrics.false_refusals} refus à tort — "
+            + (
+                "règle remplie, gate activé par défaut dans le CLI et le "
+                "serveur."
+                if answerability_enabled_default
+                else "règle non remplie, gate gardé optionnel et désactivé "
+                "par défaut ; le code, les tests et cette mesure restent "
+                "la brique, sans survendre un résultat négatif."
+            ),
+            "",
+            "Limite à annoncer avec ces chiffres : le jeu de test avait "
+            "déjà motivé le choix de cette brique (son F1 refus de 0,200 "
+            "en phase 2, étape 3), donc il n'est plus vierge pour le "
+            "choix d'architecture, même si le seuil n'y a pas été réglé. "
+            "Corpus et questions restent synthétiques, écrits par "
+            "l'auteur ; 8 questions hors corpus par jeu, donc une "
+            "question vaut 12,5 points de rappel du refus.",
+            "",
+        ]
     lines += [
         "## Calibration du seuil de refus (jeu de calibration uniquement)",
         "",
@@ -454,9 +673,25 @@ def format_report(
         "",
         "## Détail par question",
         "",
-        "| Jeu | Question | Attendu | Meilleur score | Décision | Rang du bon doc |",
-        "|---|---|---|---|---|---|",
     ]
+    # Décisions du nouveau gate, alignées par question, quand fournies :
+    # le détail montre alors les deux gates côte à côte.
+    new_by_question = {
+        r.case.question: r
+        for r in (answerability_results or [])
+        + (answerability_test_results or [])
+    }
+    if new_by_question:
+        lines += [
+            "| Jeu | Question | Attendu | Cosinus | Répondabilité | "
+            "Ancien gate | Nouveau gate | Rang du bon doc |",
+            "|---|---|---|---|---|---|---|---|",
+        ]
+    else:
+        lines += [
+            "| Jeu | Question | Attendu | Meilleur score | Décision | Rang du bon doc |",
+            "|---|---|---|---|---|---|",
+        ]
     for result in results + (test_results or []):
         case = result.case
         expected = case.expected_source or "hors corpus"
@@ -464,9 +699,22 @@ def format_report(
         decision = "refus" if result.refused else "réponse"
         rank = "—" if result.rank is None else str(result.rank)
         question = case.question.replace("|", "\\|")
-        lines.append(
-            f"| {case.split} | {question} | {expected} | {score} | "
-            f"{decision} | {rank} |"
-        )
+        new_result = new_by_question.get(case.question)
+        if new_result is None:
+            lines.append(
+                f"| {case.split} | {question} | {expected} | {score} | "
+                f"{decision} | {rank} |"
+            )
+        else:
+            ce = (
+                "—"
+                if new_result.answerability_score is None
+                else f"{new_result.answerability_score:.3f}".replace(".", ",")
+            )
+            new_decision = "refus" if new_result.refused else "réponse"
+            lines.append(
+                f"| {case.split} | {question} | {expected} | {score} | "
+                f"{ce} | {decision} | {new_decision} | {rank} |"
+            )
     lines.append("")
     return "\n".join(lines)

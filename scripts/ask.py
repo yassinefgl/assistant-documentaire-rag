@@ -11,6 +11,14 @@ de refus tranche, puis la réponse est générée uniquement à partir des
 passages gardés par le seuil de contexte (plus bas, découplé en phase 2),
 avec leurs citations. Hors corpus, l'assistant dit « Je ne sais pas » au
 lieu d'inventer.
+
+Phase 3, étape 4 : `--answerability` / `--no-answerability` choisit le
+gate de refus. Activé, un cross-encoder multilingue local note chaque
+passage récupéré et le refus compare le meilleur score au seuil calibré
+(`answerability.py`) ; désactivé, l'ancien seuil cosinus 0,36 décide.
+Le défaut suit la règle d'activation fixée avant mesure, notée dans
+`docs/evaluation.md`. Le premier usage avec le gate télécharge le modèle
+(~0,57 Go, mis en cache ensuite).
 """
 
 from __future__ import annotations
@@ -19,6 +27,12 @@ import argparse
 import sys
 from pathlib import Path
 
+from rag_assistant.answerability import (
+    DEFAULT_ANSWERABILITY_ENABLED,
+    DEFAULT_ANSWERABILITY_THRESHOLD,
+    AnswerabilityScorer,
+    FastEmbedAnswerabilityScorer,
+)
 from rag_assistant.embeddings import Embedder, FastEmbedEmbedder
 from rag_assistant.generation import answer_question
 from rag_assistant.index import VectorIndex
@@ -32,7 +46,11 @@ ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_INDEX_DIR = ROOT / "data" / "index"
 
 
-def main(argv: list[str] | None = None, embedder: Embedder | None = None) -> int:
+def main(
+    argv: list[str] | None = None,
+    embedder: Embedder | None = None,
+    answerability_scorer: AnswerabilityScorer | None = None,
+) -> int:
     parser = argparse.ArgumentParser(
         description="Répond à une question à partir des documents indexés."
     )
@@ -51,6 +69,20 @@ def main(argv: list[str] | None = None, embedder: Embedder | None = None) -> int
         type=float,
         default=DEFAULT_CONTEXT_THRESHOLD,
         help="score cosinus minimal des passages donnés au générateur",
+    )
+    parser.add_argument(
+        "--answerability",
+        action=argparse.BooleanOptionalAction,
+        default=DEFAULT_ANSWERABILITY_ENABLED,
+        help="gate de refus par cross-encoder de répondabilité "
+        f"(défaut : {'activé' if DEFAULT_ANSWERABILITY_ENABLED else 'désactivé'}, "
+        "voir docs/evaluation.md)",
+    )
+    parser.add_argument(
+        "--answerability-threshold",
+        type=float,
+        default=DEFAULT_ANSWERABILITY_THRESHOLD,
+        help="score cross-encoder minimal du meilleur passage pour répondre",
     )
     parser.add_argument(
         "--index-dir",
@@ -75,13 +107,29 @@ def main(argv: list[str] | None = None, embedder: Embedder | None = None) -> int
     results = search_chunks(
         index, embedder or FastEmbedEmbedder(), question, k=args.k
     )
+    # Le scorer est injectable pour les tests (faux scorer, sans
+    # télécharger le modèle) ; en usage réel avec le gate activé, c'est
+    # le cross-encoder multilingue local, chargé paresseusement.
+    scorer = answerability_scorer
+    if args.answerability and scorer is None:
+        scorer = FastEmbedAnswerabilityScorer()
     answer = answer_question(
         question,
         results,
         threshold=args.threshold,
         context_threshold=args.context_threshold,
+        answerability_scorer=scorer if args.answerability else None,
+        answerability_threshold=args.answerability_threshold,
     )
     print(answer.text)
+    if answer.answerability_score is not None:
+        # Transparence du gate, sur stderr pour ne pas polluer la réponse.
+        print(
+            f"[répondabilité : meilleur score {answer.answerability_score:.3f}, "
+            f"seuil {answer.answerability_threshold:.3f}, "
+            f"meilleur cosinus {answer.best_score:.3f}]",
+            file=sys.stderr,
+        )
     return 0
 
 

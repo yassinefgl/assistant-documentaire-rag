@@ -24,6 +24,14 @@ le branchement d'un LLM (même interface `Generator`) : le prompt impose de
 répondre uniquement avec les passages fournis et de citer chaque affirmation.
 Le choix du fournisseur LLM (API hébergée vs modèle local) est une décision
 coût/confidentialité à prendre explicitement, pas un défaut silencieux.
+
+Phase 3, étape 4 : la décision de refus peut aussi être prise par le
+contrôle de répondabilité par modèle (`answerability.py`, cross-encoder
+question+passage) quand un scorer est injecté dans `answer_question`.
+Sans scorer, comportement inchangé : seuil cosinus 0,36. Dans les deux
+cas le refus précède la génération et le contexte reste filtré au
+cosinus ≥ 0,20 (avec repli sur le meilleur passage du cross-encoder si
+le contexte serait vide).
 """
 
 from __future__ import annotations
@@ -33,6 +41,11 @@ import unicodedata
 from dataclasses import dataclass
 from typing import Protocol, Sequence
 
+from .answerability import (
+    DEFAULT_ANSWERABILITY_THRESHOLD,
+    AnswerabilityScorer,
+    decide_answerability,
+)
 from .index import SearchResult
 from .refusal import (
     DEFAULT_CONTEXT_THRESHOLD,
@@ -50,8 +63,16 @@ class Answer:
     citations: tuple[str, ...]  # ex. ("[politique-conges.md, p. 1]",)
     refused: bool
     best_score: float | None  # meilleur score cosinus, None si aucun résultat
-    threshold: float  # seuil de refus appliqué
+    threshold: float  # seuil de refus cosinus (décision si pas de scorer)
     context_threshold: float  # seuil de contexte effectivement appliqué
+    # Contrôle de répondabilité (phase 3) : None quand le gate cosinus
+    # a décidé, sinon le meilleur score cross-encoder et son seuil.
+    answerability_score: float | None = None
+    answerability_threshold: float | None = None
+    # Passages réellement donnés au générateur (vide en cas de refus) :
+    # l'API les expose comme sources sans refiltrer de son côté, ce qui
+    # compte quand le repli répondabilité garde un passage sous 0,20.
+    kept_results: tuple[SearchResult, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -177,30 +198,62 @@ def answer_question(
     generator: Generator | None = None,
     threshold: float = DEFAULT_REFUSAL_THRESHOLD,
     context_threshold: float = DEFAULT_CONTEXT_THRESHOLD,
+    answerability_scorer: AnswerabilityScorer | None = None,
+    answerability_threshold: float = DEFAULT_ANSWERABILITY_THRESHOLD,
 ) -> Answer:
     """Répond à partir des résultats de recherche, ou refuse hors corpus.
 
-    Le refus est décidé avant toute génération (seuil de refus sur le
-    meilleur score), et le générateur ne voit que les passages au-dessus
-    du seuil de contexte, plus bas. Les citations finales sont déduites
-    des passages utilisés et ajoutées par le code (voir docstring du
-    module).
+    Le refus est décidé avant toute génération, et le générateur ne voit
+    que les passages au-dessus du seuil de contexte. Deux gates possibles
+    pour le refus, jamais les deux à la fois (on mesure une variable) :
+
+    - sans `answerability_scorer` : l'ancien gate, meilleur score cosinus
+      contre `threshold` (0,36 calibré) ;
+    - avec un scorer injecté : le contrôle de répondabilité par modèle
+      (phase 3, `answerability.py`), meilleur score cross-encoder contre
+      `answerability_threshold` calibré. `threshold` reste rapporté pour
+      la transparence mais ne décide plus.
+
+    Les citations finales sont déduites des passages utilisés et ajoutées
+    par le code (voir docstring du module).
     """
     question = question.strip()
     if not question:
         raise ValueError("La question ne doit pas être vide")
 
-    decision = decide_refusal(
-        results, threshold=threshold, context_threshold=context_threshold
-    )
+    if answerability_scorer is not None:
+        decision = decide_answerability(
+            question,
+            results,
+            answerability_scorer,
+            threshold=answerability_threshold,
+            context_threshold=context_threshold,
+        )
+        best_score = decision.best_cosine
+        effective_context = decision.context_threshold
+        answerability_score: float | None = decision.best_score
+        applied_answerability_threshold: float | None = answerability_threshold
+    else:
+        cosine_decision = decide_refusal(
+            results, threshold=threshold, context_threshold=context_threshold
+        )
+        decision = cosine_decision
+        best_score = cosine_decision.best_score
+        effective_context = cosine_decision.context_threshold
+        answerability_score = None
+        applied_answerability_threshold = None
+
     if not decision.should_answer:
         return Answer(
             text=REFUSAL_MESSAGE,
             citations=(),
             refused=True,
-            best_score=decision.best_score,
+            best_score=best_score,
             threshold=threshold,
-            context_threshold=decision.context_threshold,
+            context_threshold=effective_context,
+            answerability_score=answerability_score,
+            answerability_threshold=applied_answerability_threshold,
+            kept_results=(),
         )
 
     kept = decision.kept_results
@@ -216,7 +269,10 @@ def answer_question(
         text=text,
         citations=citations,
         refused=False,
-        best_score=decision.best_score,
+        best_score=best_score,
         threshold=threshold,
-        context_threshold=decision.context_threshold,
+        context_threshold=effective_context,
+        answerability_score=answerability_score,
+        answerability_threshold=applied_answerability_threshold,
+        kept_results=tuple(kept),
     )

@@ -60,15 +60,22 @@ function afficherReponse(data) {
   if (data.refused && data.best_score !== null) {
     const detail = document.createElement("div");
     detail.className = "sources";
+    // Le refus est motivé par le gate qui a réellement décidé : le
+    // cross-encoder de répondabilité quand il est actif, sinon le
+    // seuil cosinus historique.
     detail.textContent =
-      "Refus motivé : meilleur score de recherche " +
-      data.best_score.toFixed(3) + " < seuil " + data.threshold.toFixed(2) + ".";
+      data.answerability_score !== null && data.answerability_score !== undefined
+        ? "Refus motivé : aucun passage ne répond à la question " +
+          "(score de répondabilité " + data.answerability_score.toFixed(3) +
+          " < seuil " + data.answerability_threshold.toFixed(3) + ")."
+        : "Refus motivé : meilleur score de recherche " +
+          data.best_score.toFixed(3) + " < seuil " + data.threshold.toFixed(2) + ".";
     div.appendChild(detail);
   }
   if (data.sources.length > 0) {
     const titre = document.createElement("div");
     titre.className = "sources";
-    titre.textContent = "Passages retenus (au-dessus du seuil de pertinence) :";
+    titre.textContent = "Passages retenus pour la réponse :";
     div.appendChild(titre);
     const liste = document.createElement("ul");
     liste.className = "sources";
