@@ -614,3 +614,57 @@ Suite : seulement après le choix explicite de Yassine — nouveau jeu de
 test vierge, reranking du top-k par le même cross-encoder, modèle
 d'entailment comparé, fine-tuning des embeddings, agent IA réutilisant
 la brique RAG, dashboard Power BI — ou pause.
+
+## 2026-12-28 — Versions contradictoires d'un même document
+
+- Origine : commentaire LinkedIn de Nicolas D. (manager de
+  l'information) sous la vidéo de démonstration RAG : l'assistant
+  a-t-il été testé avec plusieurs versions contradictoires d'un même
+  document ? Réponse honnête au départ : non. Test fait le jour même,
+  avant de répondre.
+- Expérience, corpus séparé du jeu d'évaluation figé pour ne pas
+  toucher aux métriques calibration/test :
+  `data/experiments/versions-contradictoires/` contient la politique
+  de télétravail fictive en version 1 (2 jours/semaine, en vigueur du
+  2024-01-01 au 2025-12-31) et version 2 (3 jours/semaine, en vigueur
+  depuis le 2026-01-01), métadonnées `Document :` / `Version :` /
+  `Validité :` en tête de chaque document.
+  `scripts/experiment_versions.py` rejoue la chaîne réelle complète
+  (embeddings, recherche hybride, gate répondabilité, génération
+  extractive) sur ce corpus de 2 chunks.
+- Avant, mesuré : question « Combien de jours de télétravail sont
+  autorisés par semaine ? » → v2 classée 1re (cosinus 0,778), v1 2e
+  (0,775), réponse = les deux phrases contradictoires juxtaposées et
+  citées, sans aucun avertissement. L'utilisateur devait remarquer
+  seul que 2 ≠ 3.
+- Choix : signaler, pas trancher. `conflicts.py` détecte, parmi les
+  passages gardés pour répondre, un même identifiant `Document :`
+  avec au moins deux `Version :` distinctes ; la réponse commence
+  alors par un avertissement explicite citant chaque version et sa
+  validité, les deux versions sont dans les citations, et l'API expose
+  `version_conflicts`. La gouvernance documentaire reste la vraie
+  correction en amont : ne garder que la version en vigueur dans le
+  corpus, ou filtrer par date de validité à l'indexation.
+- Après, mesuré avec le même script : même classement, réponse
+  précédée de « Attention : plusieurs versions du document
+  « politique-teletravail » sont présentes dans les sources et peuvent
+  se contredire : version 1 (en vigueur du 2024-01-01 au 2025-12-31)
+  [politique-teletravail-v1.md, p. 1] ; version 2 (en vigueur depuis
+  le 2026-01-01) [politique-teletravail-v2.md, p. 1]. Vérifiez quelle
+  version est en vigueur avant d'appliquer la réponse. », puis les
+  deux phrases citées comme avant.
+- Limites : détection par métadonnées, pas par compréhension logique
+  du contenu ; sans métadonnées ou entre identifiants différents,
+  rien n'est détecté (testé). Un seul cas d'expérience, construit par
+  l'auteur : ça prouve le mécanisme, pas une couverture générale des
+  conflits documentaires.
+- Tests : 7 nouveaux (`tests/test_conflicts.py`, sans téléchargement
+  de modèle), 95 au total, verts. Corpus d'évaluation, seuils et
+  métriques calibration/test inchangés.
+
+À défendre en entretien : pourquoi signaler plutôt que choisir
+silencieusement la version la plus récente ou la mieux classée (le
+classement par pertinence ne dit rien de la validité) ; où la vraie
+correction se joue (gouvernance en amont, métadonnées version/date,
+filtrage à l'indexation) ; et la limite de la détection par
+métadonnées contre une détection sémantique de contradiction.

@@ -46,6 +46,7 @@ from .answerability import (
     AnswerabilityScorer,
     decide_answerability,
 )
+from .conflicts import detect_version_conflicts
 from .index import SearchResult
 from .refusal import (
     DEFAULT_CONTEXT_THRESHOLD,
@@ -73,6 +74,10 @@ class Answer:
     # l'API les expose comme sources sans refiltrer de son côté, ce qui
     # compte quand le repli répondabilité garde un passage sous 0,20.
     kept_results: tuple[SearchResult, ...] = ()
+    # Avertissements de versions contradictoires (conflicts.py) : vide
+    # sauf si les passages gardés contiennent plusieurs versions du
+    # même document. Le texte de la réponse commence alors par eux.
+    version_conflicts: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -259,9 +264,26 @@ def answer_question(
     kept = decision.kept_results
     generation = (generator or ExtractiveGenerator()).generate(question, kept)
     text = generation.text.strip()
-    # Citations dédupliquées, dans l'ordre des passages réellement utilisés.
+    # Versions contradictoires du même document parmi les passages
+    # gardés : avertissement explicite en tête de réponse, et les deux
+    # versions citées, plutôt qu'un choix silencieux (conflicts.py).
+    conflicts = detect_version_conflicts(kept)
+    warnings = tuple(conflict.warning for conflict in conflicts)
+    if warnings:
+        text = "\n\n".join((*warnings, text)) if text else "\n\n".join(warnings)
+    # Citations dédupliquées, dans l'ordre des passages réellement utilisés,
+    # complétées par les versions en conflit si le générateur n'en a
+    # retenu qu'une.
+    conflict_citations = tuple(
+        citation
+        for conflict in conflicts
+        for _, _, citation in conflict.versions
+    )
     citations = tuple(
-        dict.fromkeys(r.chunk.citation for r in generation.used_results)
+        dict.fromkeys(
+            [r.chunk.citation for r in generation.used_results]
+            + list(conflict_citations)
+        )
     )
     if citations:
         text = f"{text}\n\nSources : {', '.join(citations)}"
@@ -275,4 +297,5 @@ def answer_question(
         answerability_score=answerability_score,
         answerability_threshold=applied_answerability_threshold,
         kept_results=tuple(kept),
+        version_conflicts=warnings,
     )

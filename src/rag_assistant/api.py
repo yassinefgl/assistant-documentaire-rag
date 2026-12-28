@@ -96,6 +96,9 @@ class AskResponse(BaseModel):
     # Gate répondabilité (phase 3) : null quand le cosinus a décidé.
     answerability_score: float | None = None
     answerability_threshold: float | None = None
+    # Avertissements de versions contradictoires (conflicts.py), vide
+    # sauf conflit détecté parmi les passages gardés.
+    version_conflicts: list[str] = []
 
 
 def create_app(
@@ -171,6 +174,7 @@ def create_app(
             context_threshold=answer.context_threshold,
             answerability_score=answer.answerability_score,
             answerability_threshold=answer.answerability_threshold,
+            version_conflicts=list(answer.version_conflicts),
         )
 
     return app

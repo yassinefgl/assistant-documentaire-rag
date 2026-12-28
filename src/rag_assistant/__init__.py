@@ -9,6 +9,7 @@ from .answerability import (
     FastEmbedAnswerabilityScorer,
     decide_answerability,
 )
+from .conflicts import VersionConflict, detect_version_conflicts
 from .documents import (
     Chunk,
     Page,
@@ -57,6 +58,8 @@ __all__ = [
     "FastEmbedAnswerabilityScorer",
     "decide_answerability",
     "Chunk",
+    "VersionConflict",
+    "detect_version_conflicts",
     "ExtractiveGenerator",
     "Generation",
     "Page",

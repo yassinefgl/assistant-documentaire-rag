@@ -132,6 +132,24 @@ chaîne (`search_chunks` → `answer_question`), rien n'est dupliqué.
   prépare le branchement d'un LLM sur la même interface, avec un prompt
   strict ; le choix du fournisseur (API hébergée vs modèle local) est
   une décision coût/confidentialité explicite, pas encore prise.
+- **Versions contradictoires signalées, pas tranchées** (2026-12-28,
+  suite à une question de gouvernance documentaire) : expérience sur un
+  corpus séparé du jeu d'évaluation figé
+  (`data/experiments/versions-contradictoires/`, politique de
+  télétravail fictive v1 « 2 jours/semaine » 2024-2025 contre v2
+  « 3 jours/semaine » depuis 2026, métadonnées
+  `Document :`/`Version :`/`Validité :` dans les documents ;
+  `scripts/experiment_versions.py`). Avant : à « Combien de jours de
+  télétravail sont autorisés par semaine ? », les deux phrases
+  contradictoires étaient juxtaposées et citées (cosinus 0,778 pour la
+  v2, 0,775 pour la v1), sans avertissement. Après (`conflicts.py`) :
+  si les passages gardés contiennent plusieurs versions du même
+  identifiant de document, la réponse commence par un avertissement
+  explicite citant chaque version et sa validité, avant les phrases
+  extraites ; l'API expose `version_conflicts`. On signale, on ne
+  choisit pas silencieusement ; la vraie correction reste en amont
+  (ne garder que la version en vigueur, ou filtrer par validité à
+  l'indexation). Corpus d'évaluation et métriques inchangés.
 - **Transparence** : l'API expose `refused`, `best_score`, `threshold`,
   `context_threshold` et, quand le gate répondabilité décide,
   `answerability_score` / `answerability_threshold` ; l'interface motive
@@ -237,6 +255,11 @@ Historique étape 6 (2026-12-22) : refus F1 0,545 au seuil provisoire
   inférence cross-encoder par passage récupéré, là où le seuil cosinus
   était gratuit ; `--no-answerability` permet de comparer ou de s'en
   passer.
+- Détection de versions contradictoires : elle repose sur les
+  métadonnées `Document :`/`Version :` écrites dans les documents, pas
+  sur une compréhension logique du contenu. Sans métadonnées, ou entre
+  documents d'identifiants différents, le conflit n'est pas vu ; et
+  signaler n'est pas résoudre.
 - Génération extractive : fidèle mais parfois maladroite (phrase voisine
   incluse, pas de reformulation ni de synthèse multi-documents).
 - PDF scannés sans texte : pages vides, il faudrait de l'OCR (hors MVP).
