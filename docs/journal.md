@@ -668,3 +668,23 @@ classement par pertinence ne dit rien de la validité) ; où la vraie
 correction se joue (gouvernance en amont, métadonnées version/date,
 filtrage à l'indexation) ; et la limite de la détection par
 métadonnées contre une détection sémantique de contradiction.
+
+## 2026-12-28 (soir) — Vérification et cohérence de la documentation
+
+- La feuille de route phase 2 (étapes 1 à 3), le contrôle de
+  répondabilité (phase 3, étape 4, choisi explicitement) et le test des
+  versions contradictoires (aujourd'hui, à la demande de Yassine) sont
+  terminés. La suite possible (nouveau jeu de test vierge, reranking du
+  top-k, modèle d'entailment, fine-tuning des embeddings, agent IA,
+  dashboard Power BI, ou pause) attend son choix explicite : aucune
+  brique nouvelle n'a été lancée ce soir sans ce choix.
+- Vérification : les 95 tests unitaires passent (sans téléchargement de
+  modèle). Le README annonçait encore 88 tests et ne mentionnait pas
+  `conflicts.py` dans l'architecture : corrigé, pour que les chiffres
+  affichés restent ceux mesurés.
+- Le QCM de l'étape 3 reste en attente de ses réponses : pas de nouveau
+  QCM empilé par-dessus.
+
+À défendre en entretien : un projet d'ingénieur sait aussi s'arrêter,
+mesurer, et laisser le choix de la suite à une décision explicite plutôt
+qu'empiler des briques non jugées.

@@ -70,6 +70,10 @@ question
   → génération citée               generation.py  (extractive par défaut ;
                                                    prompt strict prêt pour
                                                    brancher un LLM)
+  → versions contradictoires       conflicts.py   (même document, plusieurs
+    signalées                                     versions dans les sources :
+                                                   avertissement explicite,
+                                                   pas de choix silencieux)
   → API + chat                     api.py         (FastAPI, sources et
                                                    scores affichés)
 évaluation                         evaluation.py  (80 questions : 40 calibration
@@ -303,8 +307,12 @@ Phase 3 :
   refus sur le test 0,200 → 0,800 (2 réponses à tort restantes, 1 refus
   à tort), activé par défaut selon la règle fixée avant mesure.
 
+- [x] 2026-12-28 — Versions contradictoires d'un même document signalées
+  (`conflicts.py`, expérience sur corpus séparé, métriques d'évaluation
+  inchangées).
+
 Chaque étape, ses mesures et ce qu'il faut savoir défendre en entretien
-sont notés dans [`docs/journal.md`](docs/journal.md). 88 tests unitaires,
+sont notés dans [`docs/journal.md`](docs/journal.md). 95 tests unitaires,
 verts, sans téléchargement de modèle :
 
 ```bash
