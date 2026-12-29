@@ -78,7 +78,10 @@ class TestSearchCli(unittest.TestCase):
             stdout = io.StringIO()
             with redirect_stdout(stdout):
                 code = search_cli.main(
-                    ["--index-dir", tmp, "--k", "2", "jours", "de", "congés"],
+                    # --no-rerank : ce test juge la recherche hybride,
+                    # sans télécharger le cross-encoder (étape 5).
+                    ["--index-dir", tmp, "--k", "2", "--no-rerank",
+                     "jours", "de", "congés"],
                     embedder=embedder,
                 )
         self.assertEqual(code, 0)

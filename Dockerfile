@@ -29,10 +29,11 @@ ENV PYTHONPATH=/app/src \
     FASTEMBED_CACHE_PATH=/app/.model-cache
 
 # PDF de démo (non versionné, régénéré), index vectoriel du corpus, puis
-# premier score du cross-encoder de répondabilité : c'est ici que les
+# premier score du cross-encoder (répondabilité + reranking) : c'est ici que les
 # deux modèles sont téléchargés, une seule fois, dans le cache de
-# l'image (FASTEMBED_CACHE_PATH ci-dessus). Sans cette étape, le gate
-# activé par défaut téléchargerait ~0,57 Go à la première question.
+# l'image (FASTEMBED_CACHE_PATH ci-dessus). Sans cette étape, le gate et
+# le reranking activés par défaut téléchargeraient ~0,57 Go à la
+# première question.
 RUN python scripts/make_sample_pdf.py \
  && python scripts/build_index.py \
  && python -c "from rag_assistant.answerability import FastEmbedAnswerabilityScorer; print(FastEmbedAnswerabilityScorer().score('Combien de jours de congés payés par an ?', ['Chaque salarié dispose de 25 jours ouvrés de congés payés par an.']))"

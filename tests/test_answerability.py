@@ -333,7 +333,9 @@ class TestApiAndCliWithScorer(unittest.TestCase):
             stdout, stderr = io.StringIO(), io.StringIO()
             with redirect_stdout(stdout), redirect_stderr(stderr):
                 code = ask_cli.main(
-                    ["--index-dir", tmp, "--answerability",
+                    # --no-rerank : ce test isole le gate (étape 4) ;
+                    # le reranking a ses propres tests (étape 5).
+                    ["--index-dir", tmp, "--answerability", "--no-rerank",
                      "--answerability-threshold", "0",
                      "jours", "de", "congés", "payés"],
                     embedder=embedder,

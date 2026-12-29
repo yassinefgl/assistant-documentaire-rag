@@ -19,6 +19,13 @@ passage récupéré et le refus compare le meilleur score au seuil calibré
 Le défaut suit la règle d'activation fixée avant mesure, notée dans
 `docs/evaluation.md`. Le premier usage avec le gate télécharge le modèle
 (~0,57 Go, mis en cache ensuite).
+
+Phase 3, étape 5 : `--rerank` / `--no-rerank` re-classe des candidats
+hybrides plus larges (`--candidate-k`, défaut 10) par le même
+cross-encoder avant de garder le top-k final ; le défaut suit la règle
+d'activation fixée avant mesure (`docs/evaluation.md`). Gate et
+reranking partagent la même instance du modèle, et les scores du
+reranking sont réutilisés par le gate : un seul passage.
 """
 
 from __future__ import annotations
@@ -39,6 +46,11 @@ from rag_assistant.index import VectorIndex
 from rag_assistant.refusal import (
     DEFAULT_CONTEXT_THRESHOLD,
     DEFAULT_REFUSAL_THRESHOLD,
+)
+from rag_assistant.reranking import (
+    DEFAULT_CANDIDATE_K,
+    DEFAULT_RERANK_ENABLED,
+    search_with_reranking,
 )
 from rag_assistant.retrieval import search_chunks
 
@@ -85,6 +97,21 @@ def main(
         help="score cross-encoder minimal du meilleur passage pour répondre",
     )
     parser.add_argument(
+        "--rerank",
+        action=argparse.BooleanOptionalAction,
+        default=DEFAULT_RERANK_ENABLED,
+        help="reclasser les candidats hybrides par cross-encoder avant "
+        "le top-k final "
+        f"(défaut : {'activé' if DEFAULT_RERANK_ENABLED else 'désactivé'}, "
+        "voir docs/evaluation.md)",
+    )
+    parser.add_argument(
+        "--candidate-k",
+        type=int,
+        default=DEFAULT_CANDIDATE_K,
+        help="candidats hybrides avant reranking (défaut : 10)",
+    )
+    parser.add_argument(
         "--index-dir",
         type=Path,
         default=DEFAULT_INDEX_DIR,
@@ -102,17 +129,28 @@ def main(
 
     index = VectorIndex.load(args.index_dir)
     question = " ".join(args.question)
+    # Le scorer est injectable pour les tests (faux scorer, sans
+    # télécharger le modèle) ; en usage réel avec le gate ou le
+    # reranking activé, c'est le cross-encoder multilingue local,
+    # chargé paresseusement. Une seule instance pour les deux usages.
+    scorer = answerability_scorer
+    if (args.answerability or args.rerank) and scorer is None:
+        scorer = FastEmbedAnswerabilityScorer()
     # L'embedder est injectable pour les tests (baseline lexicale, sans
     # télécharger le modèle) ; en usage réel, c'est le modèle multilingue.
-    results = search_chunks(
-        index, embedder or FastEmbedEmbedder(), question, k=args.k
-    )
-    # Le scorer est injectable pour les tests (faux scorer, sans
-    # télécharger le modèle) ; en usage réel avec le gate activé, c'est
-    # le cross-encoder multilingue local, chargé paresseusement.
-    scorer = answerability_scorer
-    if args.answerability and scorer is None:
-        scorer = FastEmbedAnswerabilityScorer()
+    if args.rerank:
+        results = search_with_reranking(
+            index,
+            embedder or FastEmbedEmbedder(),
+            question,
+            scorer,
+            k=args.k,
+            candidate_k=args.candidate_k,
+        )
+    else:
+        results = search_chunks(
+            index, embedder or FastEmbedEmbedder(), question, k=args.k
+        )
     answer = answer_question(
         question,
         results,

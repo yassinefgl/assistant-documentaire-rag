@@ -168,7 +168,10 @@ def decide_answerability(
 
     Le scorer note chaque passage du top-k récupéré (pas seulement ceux
     au-dessus du seuil de contexte : le bon passage peut être sous 0,20
-    en cosinus et quand même contenir la réponse). On répond si le
+    en cosinus et quand même contenir la réponse). Exception : si tous
+    les résultats portent déjà un `rerank_score` (reranking, étape 5,
+    même modèle et même échelle), ces scores sont réutilisés tels quels
+    au lieu de relancer le modèle sur les mêmes paires. On répond si le
     meilleur score atteint le seuil calibré. Le contexte donné au
     générateur reste celui de l'ancien gate — passages au cosinus
     ≥ `context_threshold` — pour isoler la variable mesurée ; si aucun
@@ -193,7 +196,15 @@ def decide_answerability(
             context_threshold=context_threshold,
             kept_results=(),
         )
-    scores = scorer.score(question, [result.chunk.text for result in results])
+    if all(result.rerank_score is not None for result in results):
+        # Reranking (étape 5) : le même cross-encoder a déjà noté ces
+        # paires pour reclasser les candidats. Réutiliser ses scores
+        # évite une deuxième inférence sur les mêmes passages, et le
+        # meilleur score est inchangé : le candidat le mieux noté est
+        # forcément dans le top-k final trié par ce score.
+        scores = [result.rerank_score for result in results]
+    else:
+        scores = scorer.score(question, [result.chunk.text for result in results])
     if len(scores) != len(results):
         raise ValueError(
             "Le scorer de répondabilité doit rendre un score par passage "

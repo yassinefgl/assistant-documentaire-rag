@@ -688,3 +688,96 @@ métadonnées contre une détection sémantique de contradiction.
 À défendre en entretien : un projet d'ingénieur sait aussi s'arrêter,
 mesurer, et laisser le choix de la suite à une décision explicite plutôt
 qu'empiler des briques non jugées.
+
+## 2026-12-29 — Phase 3, étape 5 : reranking par cross-encoder
+
+- Origine : brique choisie explicitement par Yassine le 2026-12-29
+  (d'abord le reranking RAG, ensuite un autre projet), fiche
+  d'explication préparée le matin même. Le défaut mesuré à corriger :
+  sur le jeu de test, le bon document de la question « verrouillage
+  automatique du poste après 10 minutes » n'était même pas dans le
+  top-5 hybride (hit@5 du test 96,9 %), et le gate de répondabilité le
+  refusait à tort (−4,961, meilleur score parmi des passages qui ne
+  contenaient pas la réponse).
+- Idée en deux étages, comme en production : étage rapide et large, la
+  recherche hybride récupère 10 candidats ; étage lent et fin, le même
+  cross-encoder local que l'étape 4 (`BAAI/bge-reranker-v2-m3-int8`)
+  relit chaque paire (question, candidat) ensemble et garde les
+  5 meilleurs (`reranking.py`, `search_with_reranking`). Point clé :
+  reclasser seulement le top-5 actuel n'aurait rien corrigé, le bon
+  document n'y était pas. Nombre de candidats (10) fixé avant mesure,
+  pas réglé sur le test.
+- Un seul passage du modèle, deux usages : les scores du reranking
+  sont attachés aux résultats (`SearchResult.rerank_score`) et le gate
+  de répondabilité les réutilise au lieu de re-noter les passages
+  finaux. Par rapport à l'ancien top-5, le meilleur score du gate est
+  un max sur 10 candidats : il ne peut pas baisser (l'ancien top-5 est
+  inclus dans les candidats) et peut monter quand le bon passage était
+  hors top-5. Risque symétrique assumé et mesuré : un passage piège
+  classé 6e-10e par l'hybride pourrait valider une réponse à tort —
+  c'est pour cela que le F1 du refus fait partie de la règle
+  d'activation. Seuil gelé −3,443, contexte cosinus ≥ 0,20 et
+  génération inchangés : seule la composition du top-5 final change.
+  CLI (`ask.py`, `search.py`), serveur/API (sources avec
+  `rerank_score`, interface de chat) et évaluation branchés sur la
+  même chaîne ; `--no-rerank` revient au top-5 hybride direct.
+- Règle d'activation fixée avant la mesure, sur la calibration seule :
+  MRR strictement meilleur, sans baisse de hit@5 ni du F1 du refus,
+  sans refus à tort supplémentaire.
+- Mesuré le 2026-12-29, corpus fictif de 18 chunks, même gate au seuil
+  gelé. Calibration : hit@1 78,1 % → 100 %, hit@5 100 % → 100 %,
+  MRR 0,883 → 1,000, F1 du refus 1,000 → 1,000, réponses exactes
+  90,6 % → 93,8 %, citations 96,9 % → 100 % — règle remplie,
+  reranking activé par défaut dans le CLI et le serveur. Test, sans
+  aucun réglage : hit@1 93,8 % → 100 %, hit@5 96,9 % → 100 %,
+  MRR 0,944 → 1,000, F1 du refus 0,800 → 0,857, réponses exactes
+  78,1 % → 81,2 %, citations 93,8 % → 96,9 %. Rapport :
+  `docs/evaluation.md`, section phase 3 étape 5, rang avant/après par
+  question.
+- Lecture honnête, cas par cas. Le verrouillage passe de hors top-5 à
+  rang 1 et est enfin répondu et cité (vérifié en CLI : « se
+  verrouillent automatiquement après 10 minutes d'inactivité »
+  [securite-informatique.md, p. 1], répondabilité 3,006 contre
+  −4,961 avant ; deux phrases voisines en trop dans la réponse, limite
+  extractive inchangée). La question en anglais de la calibration
+  passe du rang 4 au rang 1, l'authentification à double facteur du
+  test du rang 5 au rang 1. Le F1 du test ne monte que parce que le
+  refus à tort disparaît (précision 85,7 % → 100 %, rappel 75 %
+  inchangé) : les 2 réponses à tort (déménagement, télétravail depuis
+  l'étranger) sont inchangées, le reranking ne corrige pas le gate.
+  Et un classement parfait ne donne pas des réponses parfaites :
+  81,2 % de réponses exactes sur le test, la génération extractive
+  reste le maillon faible.
+- Limite principale à annoncer avec ces chiffres parfaits : 10
+  candidats sur un corpus fictif de 18 chunks couvrent plus de la
+  moitié du corpus, et les questions sont écrites par l'auteur. En
+  production, sur des milliers de documents, on récupérerait 50 à
+  100 candidats et le gain serait plus modeste. Le jeu de test avait
+  en plus montré le défaut corrigé : il n'est pas vierge pour le choix
+  de cette brique, même si ni le nombre de candidats ni l'activation
+  n'y ont été réglés. Coût : 10 inférences cross-encoder par question
+  au lieu de 5 (évaluation complète : environ 8 minutes sur cette
+  machine, contre environ 5 avant — ordre de grandeur, pas un
+  benchmark).
+- Tests : 12 nouveaux (`tests/test_reranking.py`, faux scorer
+  déterministe : candidat hors top-5 promu, égalité = ordre hybride
+  conservé, gate sans deuxième inférence, entrées invalides,
+  évaluation/API/CLI), 107 au total, verts, sans téléchargement.
+
+À défendre en entretien : pourquoi deux étages de recherche (rapide et
+large d'abord, lent et fin ensuite, jamais le cross-encoder sur tout le
+corpus) ; pourquoi élargir les candidats avant de reclasser
+(reclasser le top-5 ne fait pas revenir un document absent) ; comment
+le même modèle sert au reranking et au gate sans double inférence, et
+pourquoi le meilleur score du gate devient un max sur les candidats
+(effet voulu et risque symétrique, tous deux mesurés) ; comment
+annoncer un MRR parfait sans le survendre (18 chunks, candidats =
+plus de la moitié du corpus, questions de l'auteur) ; et pourquoi la
+suite utile n'est plus la recherche mais un jeu de test vierge plus
+dur, le gate, ou la génération.
+
+Suite : seulement après le choix explicite de Yassine — nouveau jeu de
+test vierge, modèle d'entailment pour les 2 pièges restants, génération
+(LLM sur `build_prompt`), fine-tuning des embeddings, agent IA,
+dashboard Power BI — ou pause. Le QCM de l'étape 3 reste en attente de
+ses réponses : pas de nouveau QCM empilé par-dessus.

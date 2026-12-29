@@ -36,10 +36,11 @@ Autres entrées : `scripts/search.py` (recherche top-k avec scores),
 `scripts/ask.py` (réponse citée ou refus), `scripts/evaluate.py`
 (métriques sur les 80 questions étiquetées : 40 de calibration, 40 de test). Le premier lancement sans
 Docker télécharge les modèles (embeddings, puis le cross-encoder de
-répondabilité ~0,57 Go, activé par défaut depuis la phase 3 ;
-`--no-answerability` sur `ask.py`/`serve.py` revient à l'ancien gate
-cosinus sans le télécharger) ; les tests n'en ont pas besoin (baseline
-lexicale et faux scorer déterministes).
+répondabilité et de reranking ~0,57 Go, activés par défaut depuis la
+phase 3 ; `--no-answerability --no-rerank` sur `ask.py`/`serve.py`
+revient à l'ancien gate cosinus et au top-5 hybride direct, sans le
+télécharger) ; les tests n'en ont pas besoin (baseline lexicale et faux
+scorer déterministes).
 
 Transcription réelle de la démo, y compris un cas qui échoue encore :
 [`docs/demo.md`](docs/demo.md).
@@ -56,9 +57,14 @@ documents (.md/.txt/.pdf)
   → index vectoriel local          index.py       (numpy, cosinus exact,
                                                    sauvegarde disque)
 question
-  → recherche hybride top-k        retrieval.py   (sémantique cosinus +
+  → recherche hybride candidats    retrieval.py   (sémantique cosinus +
                                                    lexical BM25, fusionnés
-                                                   par Reciprocal Rank Fusion)
+                                                   par Reciprocal Rank Fusion,
+                                                   top-10 candidats)
+  → reranking top-k                reranking.py   (phase 3, étape 5 : le
+                                                   même cross-encoder relit
+                                                   chaque candidat avec la
+                                                   question, top-5 final)
   → décision de refus AVANT        answerability.py (phase 3 : cross-encoder
     génération                                    multilingue local lit
                                                   question+passage ensemble,
@@ -107,6 +113,17 @@ chaîne (`search_chunks` → `answer_question`), rien n'est dupliqué.
   questions étiquetées (pas choisi au feeling). Si le seuil n'est pas
   atteint, le générateur n'est pas appelé du tout : un modèle ne peut
   pas halluciner une réponse qu'on ne lui demande pas.
+- **Reranking par cross-encoder** (phase 3, étape 5) : la recherche
+  hybride récupère d'abord 10 candidats (reclasser seulement le top-5
+  ne peut pas faire revenir un document absent du top-5 — c'était le
+  cas mesuré du verrouillage automatique du poste), puis le même
+  cross-encoder local relit chaque paire (question, candidat) et garde
+  les 5 meilleurs. Les scores sont réutilisés par le gate de
+  répondabilité : un seul passage du modèle, sur les candidats, au
+  lieu de deux. Nombre de candidats fixé avant mesure ; activation par
+  défaut selon une règle fixée avant mesure sur la calibration seule
+  (voir résultats) ; `--no-rerank` revient au top-5 hybride direct.
+  Coût : 10 inférences cross-encoder par question au lieu de 5.
 - **Contrôle de répondabilité par modèle** (phase 3, étape 4) : le
   seuil cosinus mesurait la proximité de sujet, pas la présence de la
   réponse (7 pièges sur 8 répondus à tort sur le test). Un cross-encoder
@@ -166,7 +183,7 @@ chaîne (`search_chunks` → `answer_question`), rien n'est dupliqué.
   lourde en échange). Pour un vrai déploiement on séparerait image
   applicative légère et modèle/index en volume.
 
-## Résultats mesurés (phase 3, étape 4, 2026-12-27 ; historique phase 2 ci-dessous)
+## Résultats mesurés (phase 3, étapes 4-5 ; historique phase 2 ci-dessous)
 
 Jeu élargi à 80 questions étiquetées, calibration et mesure séparées :
 les 40 questions d'origine (32 dans le corpus, 8 hors corpus) sont le jeu
@@ -231,6 +248,38 @@ jeu de test avait déjà motivé le choix de cette brique : il n'est plus
 vierge pour le choix d'architecture, même si le seuil n'y a pas été
 réglé. Détail par question dans [`docs/evaluation.md`](docs/evaluation.md).
 
+Phase 3, étape 5 (2026-12-29) : reranking par cross-encoder, jugé
+avant/après à gate, seuil gelé −3,443, contexte et génération
+inchangés. Candidats hybrides top-10 reclassés, top-5 final ; nombre
+de candidats fixé avant mesure. Règle d'activation fixée avant la
+mesure, sur la calibration seule : MRR strictement meilleur, sans
+baisse de hit@5 ni du F1 du refus, sans refus à tort supplémentaire —
+remplie (MRR 0,883 → 1,000, hit@5 100 %, F1 1,000, 0 refus à tort),
+donc reranking activé par défaut dans le CLI et le serveur.
+
+| Jeu et chaîne | hit@1 | hit@5 | MRR | F1 refus | Réponses à tort | Refus à tort | Réponses exactes | Citations exactes |
+|---|---|---|---|---|---|---|---|---|
+| Calibration, sans reranking | 78,1 % | 100 % | 0,883 | 1,000 | 0 | 0 | 90,6 % | 96,9 % |
+| Calibration, avec reranking | 100 % | 100 % | 1,000 | 1,000 | 0 | 0 | 93,8 % | 100 % |
+| Test, sans reranking | 93,8 % | 96,9 % | 0,944 | 0,800 | 2 | 1 | 78,1 % | 93,8 % |
+| **Test, avec reranking** | **100 %** | **100 %** | **1,000** | **0,857** | **2** | **0** | **81,2 %** | **96,9 %** |
+
+Lecture honnête : le bon document est premier pour les 64 questions
+valides des deux jeux, y compris le verrouillage du poste (hors top-5
+avant, rang 1 après, enfin répondu et cité ; vérifié en CLI) et la
+question en anglais de la calibration (rang 4 → 1). Le F1 du refus du
+test monte à 0,857 uniquement parce que ce refus à tort disparaît :
+les 2 réponses à tort (déménagement, télétravail depuis l'étranger)
+sont inchangées, le reranking ne corrige pas le gate. Et un classement
+parfait ne donne pas des réponses parfaites : 81,2 % de réponses
+exactes sur le test, la génération extractive reste le maillon faible.
+Surtout, ces chiffres parfaits sont à citer avec leur limite : corpus
+fictif de 18 chunks, donc 10 candidats couvrent plus de la moitié du
+corpus, et questions écrites par l'auteur — en production, sur des
+milliers de documents, on récupérerait 50 à 100 candidats et le gain
+serait plus modeste. Détail par question dans
+[`docs/evaluation.md`](docs/evaluation.md).
+
 Historique phase 2, étape 1 (2026-12-24) : hybride BM25 + sémantique
 contre sémantique seule, même seuil couplé 0,36 — hit@1 78,1 % dans les
 deux cas, MRR 0,872 → 0,883, F1 refus 0,769, réponses exactes 84,4 %.
@@ -250,9 +299,18 @@ Historique étape 6 (2026-12-22) : refus F1 0,545 au seuil provisoire
   avec le nouveau gate (0,800), pas le 1,000 de calibration.
 - Le contrôle de répondabilité par modèle (phase 3) réduit le défaut
   sans l'effacer : 2 pièges du test passent encore (déménagement,
-  télétravail depuis l'étranger), la marge de calibration du seuil est
-  mince (0,24 entre pire valide et meilleur piège), et le score est une
-  pertinence apprise, pas une preuve d'entailment. Le contrôle lexical
+  télétravail depuis l'étranger, inchangés par le reranking), la marge
+  de calibration du seuil est mince (0,24 entre pire valide et meilleur
+  piège), et le score est une pertinence apprise, pas une preuve
+  d'entailment.
+- Reranking (phase 3, étape 5) : hit@1/MRR parfaits sur les deux jeux,
+  mais 10 candidats sur un corpus fictif de 18 chunks couvrent plus de
+  la moitié du corpus — l'effet est plus facile ici qu'en production.
+  Le meilleur score du gate devient un max sur 10 candidats : il ne
+  peut pas baisser, mais un passage piège classé 6e-10e par l'hybride
+  pourrait en théorie valider une réponse à tort (non observé ici :
+  réponses à tort inchangées). Coût : 10 inférences cross-encoder par
+  question au lieu de 5 ; `--no-rerank` permet de comparer. Le contrôle lexical
   mesuré le 2026-12-25 reste écarté pour les raisons notées au journal
   (il refusait des questions valides reformulées et ne voyait pas
   « mariage »). Coût assumé : un deuxième modèle local (~0,57 Go) et une
@@ -310,9 +368,15 @@ Phase 3 :
 - [x] 2026-12-28 — Versions contradictoires d'un même document signalées
   (`conflicts.py`, expérience sur corpus séparé, métriques d'évaluation
   inchangées).
+- [x] Étape 5 — Reranking par cross-encoder : candidats hybrides
+  top-10 reclassés, top-5 final, même gate au seuil gelé ; hit@1 du
+  test 93,8 % → 100 %, MRR 0,944 → 1,000, F1 du refus 0,800 → 0,857
+  (refus à tort du verrouillage corrigé, 2 réponses à tort inchangées),
+  activé par défaut selon la règle fixée avant mesure sur la
+  calibration.
 
 Chaque étape, ses mesures et ce qu'il faut savoir défendre en entretien
-sont notés dans [`docs/journal.md`](docs/journal.md). 95 tests unitaires,
+sont notés dans [`docs/journal.md`](docs/journal.md). 107 tests unitaires,
 verts, sans téléchargement de modèle :
 
 ```bash
@@ -321,11 +385,13 @@ PYTHONPATH=src .venv/bin/python -m unittest discover -s tests -v
 
 ## Suite possible (à mesurer, pas à supposer)
 
-Le contrôle de répondabilité est fait (phase 3, étape 4) ; ses 2 pièges
-restants et sa marge de calibration mince désignent la suite possible :
-un nouveau jeu de test vierge (celui-ci a servi à décider), un modèle
-d'entailment comparé au cross-encoder, ou le reranking du top-k par le
-même cross-encoder (le verrouillage du poste sort du top-5). Puis —
+Le contrôle de répondabilité (phase 3, étape 4) et le reranking
+(étape 5) sont faits. La recherche est parfaite sur ce petit jeu, donc
+la suite utile n'est plus une brique de recherche : un nouveau jeu de
+test vierge et plus dur (celui-ci a servi à décider, et le corpus de
+18 chunks rend le reranking facile), un modèle d'entailment comparé au
+cross-encoder pour les 2 pièges restants, ou la génération (réponses
+exactes 81,2 % sur le test malgré un classement parfait). Puis —
 seulement après choix explicite — fine-tuning des embeddings sur des
 paires question/document, agent IA réutilisant la brique RAG, ou
 dashboard Power BI. Branchement d'un LLM sur `build_prompt` reste

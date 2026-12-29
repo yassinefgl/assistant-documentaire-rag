@@ -26,6 +26,13 @@ selon la règle fixée avant mesure : F1 du refus sur la calibration
 strictement meilleur que l'ancien et refus à tort pas plus nombreux que
 l'ancien. `--no-answerability` saute la brique (pas de téléchargement du
 modèle ~0,57 Go) et régénère l'ancien rapport.
+
+Phase 3, étape 5 : le reranking par cross-encoder est jugé contre la
+chaîne de l'étape 4, à gate et seuil gelé inchangés : candidats hybrides
+top-10 (fixé avant mesure, `--candidate-k`) reclassés, top-5 final.
+Activation par défaut selon la règle fixée avant mesure sur la
+calibration seule : MRR strictement meilleur, hit@5 et F1 du refus sans
+baisse, refus à tort pas plus nombreux. `--no-rerank` saute la brique.
 """
 
 from __future__ import annotations
@@ -54,6 +61,7 @@ from rag_assistant.refusal import (
     DEFAULT_CONTEXT_THRESHOLD,
     DEFAULT_REFUSAL_THRESHOLD,
 )
+from rag_assistant.reranking import DEFAULT_CANDIDATE_K, DEFAULT_RERANK_ENABLED
 
 ROOT = Path(__file__).resolve().parent.parent
 SAMPLE_DIR = ROOT / "data" / "sample"
@@ -91,6 +99,19 @@ def main() -> None:
         default=True,
         help="évaluer aussi le gate de répondabilité par modèle "
         "(défaut : oui ; --no-answerability pour l'ancien rapport seul)",
+    )
+    parser.add_argument(
+        "--rerank",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="évaluer aussi le reranking par cross-encoder "
+        "(défaut : oui ; --no-rerank pour sauter la brique)",
+    )
+    parser.add_argument(
+        "--candidate-k",
+        type=int,
+        default=DEFAULT_CANDIDATE_K,
+        help="candidats hybrides avant reranking (défaut : 10, fixé avant mesure)",
     )
     parser.add_argument("--output", type=Path, help="écrire le rapport Markdown ici")
     args = parser.parse_args()
@@ -190,6 +211,50 @@ def main() -> None:
                 f"{DEFAULT_ANSWERABILITY_ENABLED})"
             )
 
+    # Phase 3, étape 5 : reranking contre chaîne de l'étape 4, même
+    # gate au même seuil gelé. Calibration d'abord pour la règle
+    # d'activation fixée avant mesure ; le test ensuite, sans réglage.
+    rr_metrics = rr_results = rr_test_metrics = rr_test_results = None
+    rr_enabled = None
+    if args.answerability and args.rerank:
+        rr_metrics, rr_results = evaluate(
+            index,
+            embedder,
+            calibration_cases,
+            k=args.k,
+            threshold=args.threshold,
+            context_threshold=args.context_threshold,
+            answerability_scorer=scorer,
+            answerability_threshold=ce_threshold,
+            rerank_scorer=scorer,
+            candidate_k=args.candidate_k,
+        )
+        # Règle d'activation fixée avant mesure, sur la calibration seule.
+        rr_enabled = (
+            rr_metrics.mrr > ce_metrics.mrr
+            and rr_metrics.hit_at_k >= ce_metrics.hit_at_k
+            and rr_metrics.refusal_f1 >= ce_metrics.refusal_f1
+            and rr_metrics.false_refusals <= ce_metrics.false_refusals
+        )
+        rr_test_metrics, rr_test_results = evaluate(
+            index,
+            embedder,
+            test_cases,
+            k=args.k,
+            threshold=args.threshold,
+            context_threshold=args.context_threshold,
+            answerability_scorer=scorer,
+            answerability_threshold=ce_threshold,
+            rerank_scorer=scorer,
+            candidate_k=args.candidate_k,
+        )
+        if rr_enabled != DEFAULT_RERANK_ENABLED:
+            print(
+                "ATTENTION : constante du code à mettre à jour — "
+                "activation du reranking par défaut selon la règle : "
+                f"{rr_enabled} (code : {DEFAULT_RERANK_ENABLED})"
+            )
+
     for label, m in (
         (f"contexte couplé ≥ {baseline_metrics.context_threshold:.3f}, "
          f"refus {baseline_metrics.threshold:.3f}", baseline_metrics),
@@ -202,10 +267,14 @@ def main() -> None:
     ) + tuple(
         (label, m)
         for label, m in (
-            (f"calibration, gate répondabilité seuil {ce_threshold:.3f}",
+            (f"calibration, gate répondabilité seuil {ce_threshold or 0:.3f}",
              ce_metrics),
-            (f"TEST, gate répondabilité seuil gelé {ce_threshold:.3f}",
+            (f"TEST, gate répondabilité seuil gelé {ce_threshold or 0:.3f}",
              ce_test_metrics),
+            (f"calibration, reranking top-{args.candidate_k} -> top-{args.k}",
+             rr_metrics),
+            (f"TEST, reranking top-{args.candidate_k} -> top-{args.k}",
+             rr_test_metrics),
         )
         if m is not None
     ):
@@ -221,6 +290,9 @@ def main() -> None:
     ce_by_question = {
         r.case.question: r for r in (ce_results or []) + (ce_test_results or [])
     }
+    rr_by_question = {
+        r.case.question: r for r in (rr_results or []) + (rr_test_results or [])
+    }
 
     def detail(result) -> str:
         expected = result.case.expected_source or "hors corpus"
@@ -235,6 +307,9 @@ def main() -> None:
                 f"  | répondabilité {ce.answerability_score:.3f} -> "
                 f"{'refus' if ce.refused else 'réponse'}"
             )
+        rr = rr_by_question.get(result.case.question)
+        if rr is not None:
+            line += f"  | rang après reranking {rr.rank or '—'}"
         return line
 
     print("\nDétail calibration (score, décision, rang du bon document) :")
@@ -251,6 +326,12 @@ def main() -> None:
             f"{ce_threshold:.3f}, activation par défaut selon la règle "
             f"fixée avant mesure : {'oui' if ce_enabled else 'non'}"
         )
+    if rr_enabled is not None:
+        print(
+            f"Reranking top-{args.candidate_k} -> top-{args.k} : "
+            "activation par défaut selon la règle fixée avant mesure "
+            f"(calibration seule) : {'oui' if rr_enabled else 'non'}"
+        )
 
     if args.output:
         report = format_report(
@@ -263,6 +344,12 @@ def main() -> None:
             answerability_test_metrics=ce_test_metrics,
             answerability_test_results=ce_test_results,
             answerability_enabled_default=ce_enabled,
+            rerank_metrics=rr_metrics,
+            rerank_results=rr_results,
+            rerank_test_metrics=rr_test_metrics,
+            rerank_test_results=rr_test_results,
+            rerank_enabled_default=rr_enabled,
+            candidate_k=args.candidate_k,
         )
         args.output.parent.mkdir(parents=True, exist_ok=True)
         args.output.write_text(report, encoding="utf-8")

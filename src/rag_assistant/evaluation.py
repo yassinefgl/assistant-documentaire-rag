@@ -42,6 +42,16 @@ plus vierge pour le choix d'architecture, même si aucun seuil n'y a été
 réglé. Les scores cross-encoder sont calculés une fois par question :
 la calibration rejoue les décisions à partir des scores enregistrés
 (`replay_answerability`) au lieu de relancer le modèle à chaque seuil.
+
+Phase 3, étape 5 : le reranking par cross-encoder (`reranking.py`) est
+jugé avant/après contre la chaîne de l'étape 4, à gate, seuil gelé,
+contexte et génération inchangés : seule la composition du top-k final
+change (candidats hybrides top-10 reclassés, top-5 gardés). Nombre de
+candidats fixé avant mesure ; activation par défaut selon la règle
+fixée avant mesure sur la calibration seule (voir `reranking.py`) ;
+le test est mesuré ensuite, sans aucun réglage. Même limite qu'à
+l'étape 4 : le défaut corrigé (question hors du top-5) a été vu sur le
+test, qui n'est donc pas vierge pour le choix de cette brique.
 """
 
 from __future__ import annotations
@@ -60,6 +70,7 @@ from .embeddings import Embedder
 from .generation import answer_question
 from .index import VectorIndex
 from .refusal import DEFAULT_CONTEXT_THRESHOLD, DEFAULT_REFUSAL_THRESHOLD
+from .reranking import DEFAULT_CANDIDATE_K, search_with_reranking
 from .retrieval import search_chunks
 
 
@@ -181,6 +192,8 @@ def evaluate(
     hybrid: bool = True,
     answerability_scorer: AnswerabilityScorer | None = None,
     answerability_threshold: float = DEFAULT_ANSWERABILITY_THRESHOLD,
+    rerank_scorer: AnswerabilityScorer | None = None,
+    candidate_k: int = DEFAULT_CANDIDATE_K,
 ) -> tuple[Metrics, list[CaseResult]]:
     """Fait tourner la vraie chaîne (recherche + refus + génération) sur le jeu.
 
@@ -193,10 +206,30 @@ def evaluate(
     étape 4). Avec un scorer, chaque question est notée une fois par le
     modèle et le meilleur score est enregistré dans `CaseResult`, ce qui
     permet de calibrer/rejouer les seuils sans relancer l'inférence.
+
+    `rerank_scorer` injecté juge le reranking (phase 3, étape 5) :
+    candidats hybrides top-`candidate_k` reclassés par le cross-encoder,
+    top-`k` final gardé, puis même gate au même seuil gelé. Passer le
+    même scorer que `answerability_scorer` : les scores du reranking
+    sont réutilisés par le gate, un seul passage du modèle par question.
+    hit@k/MRR portent alors sur le top-k final reclassé.
     """
     results: list[CaseResult] = []
     for case in cases:
-        found = search_chunks(index, embedder, case.question, k=k, hybrid=hybrid)
+        if rerank_scorer is not None:
+            found = search_with_reranking(
+                index,
+                embedder,
+                case.question,
+                rerank_scorer,
+                k=k,
+                candidate_k=candidate_k,
+                hybrid=hybrid,
+            )
+        else:
+            found = search_chunks(
+                index, embedder, case.question, k=k, hybrid=hybrid
+            )
         answer = answer_question(
             case.question,
             found,
@@ -463,6 +496,12 @@ def format_report(
     answerability_test_metrics: Metrics | None = None,
     answerability_test_results: list[CaseResult] | None = None,
     answerability_enabled_default: bool | None = None,
+    rerank_metrics: Metrics | None = None,
+    rerank_results: list[CaseResult] | None = None,
+    rerank_test_metrics: Metrics | None = None,
+    rerank_test_results: list[CaseResult] | None = None,
+    rerank_enabled_default: bool | None = None,
+    candidate_k: int = DEFAULT_CANDIDATE_K,
 ) -> str:
     """Rapport Markdown : chiffres, méthode, limites, détail par question.
 
@@ -477,7 +516,10 @@ def format_report(
     par modèle (phase 3, étape 4) : calibration et test, ancien gate
     cosinus contre nouveau gate cross-encoder au seuil calibré sur la
     calibration, et la décision d'activation par défaut selon la règle
-    fixée avant mesure.
+    fixée avant mesure. Les paramètres `rerank_*` ajoutent l'avant/après
+    du reranking (phase 3, étape 5) : même gate au même seuil gelé, sans
+    reranking contre candidats top-`candidate_k` reclassés, et la
+    décision d'activation selon sa règle fixée avant mesure.
     """
     lines = [
         "# Rapport d'évaluation",
@@ -657,6 +699,93 @@ def format_report(
             "question vaut 12,5 points de rappel du refus.",
             "",
         ]
+    if rerank_metrics is not None and answerability_metrics is not None:
+        lines += [
+            "## Phase 3, étape 5 : reranking par cross-encoder",
+            "",
+            f"Avant : recherche hybride top-{k} directe, gate de "
+            "répondabilité au seuil gelé "
+            + (
+                "—"
+                if answerability_metrics.answerability_threshold is None
+                else f"{answerability_metrics.answerability_threshold:.3f}".replace(".", ",")
+            )
+            + f". Après : candidats hybrides top-{candidate_k} reclassés "
+            "par le même cross-encoder (`BAAI/bge-reranker-v2-m3-int8`), "
+            f"top-{k} final gardé, puis même gate au même seuil gelé, "
+            "même contexte cosinus ≥ "
+            + f"{metrics.context_threshold:.2f}".replace(".", ",")
+            + ", même génération. Les scores du reranking sont réutilisés "
+            "par le gate (un seul passage du modèle, sur les candidats) ; "
+            "le meilleur score du gate est inchangé, seule la composition "
+            f"du top-{k} final change. Nombre de candidats fixé avant "
+            "mesure, pas réglé sur le test.",
+            "",
+            "| Jeu et chaîne | hit@1 | hit@" f"{k} | MRR | F1 refus | "
+            "Réponses à tort | Refus à tort | Réponses exactes | "
+            "Citations exactes |",
+            "|---|---|---|---|---|---|---|---|---|",
+        ]
+        rerank_rows = [
+            ("Calibration, sans reranking", answerability_metrics),
+            ("Calibration, avec reranking", rerank_metrics),
+        ]
+        if (
+            answerability_test_metrics is not None
+            and rerank_test_metrics is not None
+        ):
+            rerank_rows += [
+                ("Test, sans reranking", answerability_test_metrics),
+                ("**Test, avec reranking**", rerank_test_metrics),
+            ]
+        for label, m in rerank_rows:
+            lines.append(
+                f"| {label} | {_pct(m.hit_at_1)} | {_pct(m.hit_at_k)} | "
+                f"{m.mrr:.3f}".replace(".", ",")
+                + f" | {m.refusal_f1:.3f}".replace(".", ",")
+                + f" | {m.false_answers} | {m.false_refusals} | "
+                f"{_pct(m.answer_accuracy)} | {_pct(m.citation_accuracy)} |"
+            )
+        lines += [
+            "",
+            "Règle d'activation fixée avant la mesure : activer le "
+            "reranking par défaut seulement si, sur la calibration, le "
+            "MRR s'améliore strictement (avant : "
+            + f"{answerability_metrics.mrr:.3f}".replace(".", ",")
+            + "), sans baisse de hit@"
+            f"{k} (avant : {_pct(answerability_metrics.hit_at_k)}), sans "
+            "baisse du F1 du refus (avant : "
+            + f"{answerability_metrics.refusal_f1:.3f}".replace(".", ",")
+            + ") et sans refus à tort supplémentaire (avant : "
+            f"{answerability_metrics.false_refusals}). Résultat sur la "
+            "calibration : MRR "
+            + f"{rerank_metrics.mrr:.3f}".replace(".", ",")
+            + f", hit@{k} {_pct(rerank_metrics.hit_at_k)}, F1 refus "
+            + f"{rerank_metrics.refusal_f1:.3f}".replace(".", ",")
+            + f", {rerank_metrics.false_refusals} refus à tort — "
+            + (
+                "règle remplie, reranking activé par défaut dans le CLI "
+                "et le serveur."
+                if rerank_enabled_default
+                else "règle non remplie, reranking gardé optionnel et "
+                "désactivé par défaut ; le code, les tests et cette "
+                "mesure restent la brique, sans survendre un résultat "
+                "qui ne passe pas la règle fixée avant mesure."
+            ),
+            "",
+            "Limites à annoncer avec ces chiffres : le corpus fictif "
+            f"n'a que {corpus_chunks} chunks, donc {candidate_k} "
+            "candidats couvrent plus de la moitié du corpus — l'effet "
+            "est plus facile ici qu'en production (50 à 100 candidats "
+            "sur des milliers de documents). Le défaut corrigé (une "
+            "question valide hors du top-"
+            f"{k}) avait été vu sur le jeu de test : il n'est pas "
+            "vierge pour le choix de cette brique, même si ni le nombre "
+            "de candidats ni l'activation n'y ont été réglés. Coût : "
+            f"une inférence cross-encoder par candidat ({candidate_k} "
+            f"paires par question au lieu de {k}).",
+            "",
+        ]
     lines += [
         "## Calibration du seuil de refus (jeu de calibration uniquement)",
         "",
@@ -681,12 +810,22 @@ def format_report(
         for r in (answerability_results or [])
         + (answerability_test_results or [])
     }
+    # Rangs après reranking (étape 5), alignés par question, quand
+    # fournis : le détail montre alors le rang avant/après reclassement.
+    rerank_by_question = {
+        r.case.question: r
+        for r in (rerank_results or []) + (rerank_test_results or [])
+    }
     if new_by_question:
-        lines += [
+        header = (
             "| Jeu | Question | Attendu | Cosinus | Répondabilité | "
-            "Ancien gate | Nouveau gate | Rang du bon doc |",
-            "|---|---|---|---|---|---|---|---|",
-        ]
+            "Ancien gate | Nouveau gate | Rang du bon doc |"
+        )
+        separator = "|---|---|---|---|---|---|---|---|"
+        if rerank_by_question:
+            header += " Rang après reranking |"
+            separator += "---|"
+        lines += [header, separator]
     else:
         lines += [
             "| Jeu | Question | Attendu | Meilleur score | Décision | Rang du bon doc |",
@@ -712,9 +851,18 @@ def format_report(
                 else f"{new_result.answerability_score:.3f}".replace(".", ",")
             )
             new_decision = "refus" if new_result.refused else "réponse"
-            lines.append(
+            line = (
                 f"| {case.split} | {question} | {expected} | {score} | "
                 f"{ce} | {decision} | {new_decision} | {rank} |"
             )
+            reranked = rerank_by_question.get(case.question)
+            if rerank_by_question:
+                rerank_rank = (
+                    "—"
+                    if reranked is None or reranked.rank is None
+                    else str(reranked.rank)
+                )
+                line += f" {rerank_rank} |"
+            lines.append(line)
     lines.append("")
     return "\n".join(lines)

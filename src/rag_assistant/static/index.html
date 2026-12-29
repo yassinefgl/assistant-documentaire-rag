@@ -85,7 +85,10 @@ function afficherReponse(data) {
       citation.textContent = source.citation + " ";
       const score = document.createElement("span");
       score.className = "score";
-      score.textContent = "(score " + source.score.toFixed(3) + ") ";
+      score.textContent = "(score " + source.score.toFixed(3) +
+        (source.rerank_score !== null && source.rerank_score !== undefined
+          ? ", reranking " + source.rerank_score.toFixed(3)
+          : "") + ") ";
       item.append(citation, score, document.createTextNode(source.excerpt));
       liste.appendChild(item);
     }

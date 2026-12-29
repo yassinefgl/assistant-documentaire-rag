@@ -37,6 +37,11 @@ Choix à défendre en entretien :
   `null`. Les sources sont les passages réellement donnés au générateur
   (`Answer.kept_results`), y compris le passage de repli sous le seuil
   de contexte quand le gate répondabilité l'a validé.
+- Phase 3, étape 5 : si un scorer de reranking est injecté, les
+  candidats hybrides (top-`candidate_k`) sont reclassés par le
+  cross-encoder avant le gate et la génération ; les sources exposent
+  alors aussi leur `rerank_score`. Le serveur injecte la même instance
+  que le gate quand les deux sont activés : un seul passage du modèle.
 """
 
 from __future__ import annotations
@@ -55,6 +60,7 @@ from .embeddings import Embedder
 from .generation import answer_question
 from .index import VectorIndex
 from .refusal import DEFAULT_REFUSAL_THRESHOLD
+from .reranking import DEFAULT_CANDIDATE_K, search_with_reranking
 from .retrieval import search_chunks
 
 _CHAT_PAGE = Path(__file__).parent / "static" / "index.html"
@@ -81,6 +87,8 @@ class SourceOut(BaseModel):
     citation: str  # ex. "[politique-conges.md, p. 1]"
     score: float  # similarité cosinus avec la question
     excerpt: str
+    # Score cross-encoder du reranking (étape 5), null sans reranking.
+    rerank_score: float | None = None
 
 
 class AskResponse(BaseModel):
@@ -107,13 +115,20 @@ def create_app(
     threshold: float = DEFAULT_REFUSAL_THRESHOLD,
     answerability_scorer: AnswerabilityScorer | None = None,
     answerability_threshold: float = DEFAULT_ANSWERABILITY_THRESHOLD,
+    rerank_scorer: AnswerabilityScorer | None = None,
+    candidate_k: int = DEFAULT_CANDIDATE_K,
 ) -> FastAPI:
     """Construit l'application autour d'un index et d'un embedder donnés.
 
     Sans `answerability_scorer`, le refus reste le gate cosinus
     historique (les tests injectent la baseline lexicale, aucun modèle à
     télécharger). Le serveur injecte le vrai cross-encoder quand le gate
-    répondabilité est activé (voir `scripts/serve.py`).
+    répondabilité est activé (voir `scripts/serve.py`). Sans
+    `rerank_scorer`, la recherche hybride top-k alimente directement le
+    gate ; avec, les candidats top-`candidate_k` sont d'abord reclassés
+    (étape 5). Passer la même instance aux deux paramètres quand les
+    deux sont activés : les scores du reranking sont réutilisés par le
+    gate, sans deuxième inférence.
     """
     app = FastAPI(
         title="Assistant documentaire d'entreprise (RAG)",
@@ -143,7 +158,17 @@ def create_app(
             if request.answerability_threshold is None
             else request.answerability_threshold
         )
-        results = search_chunks(index, embedder, question, k=request.k)
+        if rerank_scorer is not None:
+            results = search_with_reranking(
+                index,
+                embedder,
+                question,
+                rerank_scorer,
+                k=request.k,
+                candidate_k=max(candidate_k, request.k),
+            )
+        else:
+            results = search_chunks(index, embedder, question, k=request.k)
         answer = answer_question(
             question,
             results,
@@ -161,6 +186,7 @@ def create_app(
                 citation=result.chunk.citation,
                 score=result.score,
                 excerpt=result.chunk.text.strip()[:_EXCERPT_CHARS],
+                rerank_score=result.rerank_score,
             )
             for result in answer.kept_results
         ]

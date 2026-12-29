@@ -128,5 +128,7 @@ def format_results(results: list[SearchResult], max_chars: int = 300) -> str:
                 f" (BM25 {result.bm25_score:.3f},"
                 f" fusion {result.fused_score:.4f})"
             )
+        if result.rerank_score is not None:
+            scores += f" (reranking {result.rerank_score:.3f})"
         lines.append(f"{rank}. {scores}  {result.chunk.citation}\n   {text}")
     return "\n\n".join(lines)

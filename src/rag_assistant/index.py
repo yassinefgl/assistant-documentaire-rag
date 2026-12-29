@@ -31,6 +31,11 @@ class SearchResult:
     score: float
     bm25_score: float | None = None  # score lexical, None si non hybride
     fused_score: float | None = None  # score RRF du classement hybride
+    # Score cross-encoder du reranking (reranking.py), None si le
+    # résultat n'a pas été reclassé. Quand il est présent sur tous les
+    # résultats, le gate de répondabilité le réutilise au lieu de
+    # relancer le modèle : même modèle, même échelle, un seul passage.
+    rerank_score: float | None = None
 
 
 class VectorIndex:

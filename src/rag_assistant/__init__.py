@@ -46,6 +46,12 @@ from .refusal import (
     RefusalDecision,
     decide_refusal,
 )
+from .reranking import (
+    DEFAULT_CANDIDATE_K,
+    DEFAULT_RERANK_ENABLED,
+    rerank_results,
+    search_with_reranking,
+)
 from .retrieval import format_results, search_chunks
 
 __all__ = [
@@ -74,6 +80,10 @@ __all__ = [
     "load_text_document",
     "format_results",
     "search_chunks",
+    "DEFAULT_CANDIDATE_K",
+    "DEFAULT_RERANK_ENABLED",
+    "rerank_results",
+    "search_with_reranking",
     "DEFAULT_CONTEXT_THRESHOLD",
     "DEFAULT_REFUSAL_THRESHOLD",
     "RefusalDecision",
