@@ -52,12 +52,27 @@ refus du nouveau gate est strictement meilleur que l'ancien (0,769) et
 que les refus à tort ne dépassent pas l'ancien (0). Le jeu de test ne
 sert ni à choisir le seuil ni à décider l'activation. Le résultat de
 cette règle est noté dans `docs/evaluation.md` et le journal.
+
+Phase 3, étape 6 (2026-12-30) : vérification phrase par phrase. Le gate
+ci-dessus note des passages entiers ; les 2 pièges restants du test
+(déménagement, télétravail depuis l'étranger) passent parce que le
+passage entier est proche du sujet. Idée mesurée : noter aussi chaque
+phrase des passages récupérés avec le même cross-encoder, et exiger
+qu'au moins une phrase atteigne un seuil calibré sur la calibration.
+Une phrase précise qui répond devrait scorer haut ; un passage proche
+du sujet sans la réponse ne contient aucune telle phrase. Règle
+d'activation fixée sur la calibration seule, avant de mesurer le test :
+activer par défaut seulement si la séparation de calibration (pire
+question valide moins meilleur piège) est au moins aussi large que
+celle du gate passage (0,24) et si le F1 de calibration reste parfait.
+Résultat et décision dans `docs/evaluation.md` et le journal.
 """
 
 from __future__ import annotations
 
 import math
 import os
+import re
 from dataclasses import dataclass
 from typing import Protocol, Sequence
 
@@ -86,6 +101,17 @@ DEFAULT_ANSWERABILITY_THRESHOLD = -3.443
 # fixée avant mesure est remplie, le gate est donc activé par défaut
 # dans le CLI et le serveur (--no-answerability pour revenir au cosinus).
 DEFAULT_ANSWERABILITY_ENABLED = True
+
+# Étape 6 : seuil phrase calibré le 2026-12-30 sur la calibration
+# uniquement (balayage, optimum du F1 du refus du score phrase seul,
+# candidat médian arrondi à 3 décimales ; voir docs/evaluation.md).
+# Séparation de calibration quasi nulle (pire valide -0,897, meilleur
+# piège -0,902) : la règle d'activation fixée avant la mesure du test
+# (marge au moins égale aux 0,24 du gate passage) n'est pas remplie,
+# donc la vérification phrase reste optionnelle et désactivée par
+# défaut (--sentence-gate pour l'essayer), même si le test la juge.
+DEFAULT_SENTENCE_THRESHOLD = -0.899
+DEFAULT_SENTENCE_GATE_ENABLED = False
 
 
 class AnswerabilityScorer(Protocol):
@@ -150,11 +176,32 @@ class AnswerabilityDecision:
     best_cosine: float | None  # meilleur cosinus, pour la transparence
     context_threshold: float  # seuil de contexte cosinus appliqué
     kept_results: tuple[SearchResult, ...]  # passages donnés au générateur
+    # Étape 6 : meilleur score phrase et son seuil, None si la
+    # vérification phrase par phrase n'est pas demandée.
+    sentence_score: float | None = None
+    sentence_threshold: float | None = None
 
     @property
     def message(self) -> str | None:
         """Message de refus à montrer à l'utilisateur, None si on répond."""
         return None if self.should_answer else REFUSAL_MESSAGE
+
+
+def split_sentences(text: str) -> list[str]:
+    """Découpe un passage en phrases, marqueurs Markdown nettoyés.
+
+    Même découpage que le générateur extractif : la vérification phrase
+    (étape 6) note exactement les phrases candidates à la réponse.
+    Les fragments de moins de 4 mots (titres, en-têtes) sont écartés :
+    ils ne peuvent pas contenir une réponse.
+    """
+    cleaned = re.sub(r"#+\s*", "", text).strip()
+    parts = re.split(r"(?<=[.!?])\s+", cleaned)
+    return [
+        part.strip()
+        for part in parts
+        if part.strip() and len(part.split()) >= 4
+    ]
 
 
 def decide_answerability(
@@ -163,6 +210,7 @@ def decide_answerability(
     scorer: AnswerabilityScorer,
     threshold: float = DEFAULT_ANSWERABILITY_THRESHOLD,
     context_threshold: float = DEFAULT_CONTEXT_THRESHOLD,
+    sentence_threshold: float | None = None,
 ) -> AnswerabilityDecision:
     """Décide si un passage récupéré répond vraiment à la question.
 
@@ -179,9 +227,17 @@ def decide_answerability(
     passage au meilleur score cross-encoder, jamais zéro passage. En
     cas de refus, aucun passage n'est gardé et le générateur ne sera
     pas appelé, comme avec l'ancien gate.
+
+    Étape 6 : si `sentence_threshold` est fourni, deuxième condition —
+    la meilleure phrase des passages récupérés, notée par le même
+    scorer, doit aussi atteindre ce seuil. Les deux conditions sont en
+    ET : le gate passage garde son rôle, la phrase ne peut que refuser
+    davantage, jamais accepter ce que le passage refuse.
     """
     if math.isnan(threshold):
         raise ValueError("Le seuil de répondabilité ne doit pas être NaN")
+    if sentence_threshold is not None and math.isnan(sentence_threshold):
+        raise ValueError("Le seuil phrase ne doit pas être NaN")
     if not -1.0 <= context_threshold <= 1.0:
         raise ValueError(
             "Le seuil de contexte doit être un score cosinus entre -1 et 1"
@@ -195,6 +251,7 @@ def decide_answerability(
             best_cosine=None,
             context_threshold=context_threshold,
             kept_results=(),
+            sentence_threshold=sentence_threshold,
         )
     if all(result.rerank_score is not None for result in results):
         # Reranking (étape 5) : le même cross-encoder a déjà noté ces
@@ -215,6 +272,28 @@ def decide_answerability(
     best_index = max(range(len(results)), key=lambda i: scores[i])
     best_score = scores[best_index]
     should_answer = best_score >= threshold
+    sentence_score: float | None = None
+    if sentence_threshold is not None:
+        sentences = [
+            sentence
+            for result in results
+            for sentence in split_sentences(result.chunk.text)
+        ]
+        if sentences:
+            sentence_scores = scorer.score(question, sentences)
+            if len(sentence_scores) != len(sentences):
+                raise ValueError(
+                    "Le scorer de répondabilité doit rendre un score par "
+                    f"phrase ({len(sentence_scores)} scores pour "
+                    f"{len(sentences)} phrases)"
+                )
+            if any(math.isnan(score) for score in sentence_scores):
+                raise ValueError("Le scorer de répondabilité a rendu un score NaN")
+            sentence_score = max(sentence_scores)
+        # Aucune phrase exploitable = rien ne prouve la réponse : refus.
+        should_answer = should_answer and (
+            sentence_score is not None and sentence_score >= sentence_threshold
+        )
     if not should_answer:
         kept: tuple[SearchResult, ...] = ()
     else:
@@ -232,4 +311,6 @@ def decide_answerability(
         best_cosine=max(result.score for result in results),
         context_threshold=context_threshold,
         kept_results=kept,
+        sentence_score=sentence_score,
+        sentence_threshold=sentence_threshold,
     )

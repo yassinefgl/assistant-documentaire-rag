@@ -781,3 +781,63 @@ test vierge, modèle d'entailment pour les 2 pièges restants, génération
 (LLM sur `build_prompt`), fine-tuning des embeddings, agent IA,
 dashboard Power BI — ou pause. Le QCM de l'étape 3 reste en attente de
 ses réponses : pas de nouveau QCM empilé par-dessus.
+
+## 2026-12-30 — Phase 3, étape 6 : vérification phrase par phrase (mesurée, désactivée)
+
+- Origine : plan validé par Yassine le 2026-12-29 — corriger les
+  2 pièges restants du test (congés pour un déménagement, télétravail
+  depuis l'étranger), répondus à tort parce que le passage entier est
+  proche du sujet. Idée : noter aussi chaque phrase des passages
+  récupérés avec le même cross-encoder, et exiger qu'au moins une
+  phrase atteigne un seuil calibré, en plus du gate passage (ET : la
+  phrase ne peut que refuser davantage). `split_sentences` et
+  `sentence_threshold` dans `answerability.py`, branchés dans
+  `answer_question`, l'API (`sentence_score`/`sentence_threshold`),
+  `ask.py`/`serve.py` (`--sentence-gate`) et l'évaluation.
+- Méthode : seuil phrase calibré uniquement sur la calibration
+  (balayage, optimum F1 du score phrase seul, candidat médian arrondi :
+  −0,899), gelé, puis mesuré sur le test. Règle d'activation fixée sur
+  la calibration seule, avant de mesurer le test : marge de séparation
+  de calibration au moins aussi large que celle du gate passage
+  (0,240) et F1 de calibration parfait.
+- Mesuré le 2026-12-30, corpus fictif de 18 chunks. Calibration :
+  F1 du refus 1,000 avec et sans vérification phrase, mais marge de
+  séparation quasi nulle : pire question valide −0,897 (ordinateur en
+  panne), meilleur piège −0,902 (mariage), soit 0,005 — règle non
+  remplie, vérification désactivée par défaut. Test, seuil gelé :
+  réponses à tort 2 → 0 (les 2 pièges sont enfin refusés, meilleures
+  phrases −2,501 et −3,235 en CLI, très sous le seuil), mais refus à
+  tort 0 → 4, F1 du refus 0,857 → 0,800, réponses exactes
+  81,2 % → 75,0 %, citations 96,9 % → 84,4 %. Rapport :
+  `docs/evaluation.md`, section phase 3 étape 6.
+- Lecture honnête : résultat négatif assumé. Un score de pertinence
+  phrase par phrase attrape les pièges parce qu'aucune phrase ne parle
+  de déménagement ni d'étranger, mais il refuse aussi des questions
+  valides dont la phrase réponse est formulée autrement. Activer
+  malgré la marge quasi nulle reviendrait à régler sur le test ; la
+  brique reste dans le code, testée et mesurée, désactivée. Les
+  2 pièges restent donc répondus à tort dans la chaîne par défaut.
+- Pistes mesurées sur la calibration et écartées le même jour :
+  couverture sémantique mot à mot (embeddings de mots isolés :
+  similarités absurdes, « étranger » proche de « être » à 0,846) et
+  entailment NLI multilingue local (hypothèse = mots-clés de la
+  question : recouvrement valides/pièges, mariage 0,553 contre des
+  valides à 0,109). Un vrai correctif demanderait un juge qui raisonne
+  sur l'aspect précis (LLM local) ou un jeu de calibration beaucoup
+  plus grand.
+- Tests : 11 nouveaux (`tests/test_sentence_gate.py`, faux scorer :
+  découpage, ET avec le gate passage, aucune phrase = refus,
+  calibration et rejeu), 118 au total, verts, sans téléchargement.
+
+À défendre en entretien : pourquoi noter la phrase plutôt que le
+passage semblait prometteur et pourquoi la mesure dit non (marge de
+calibration quasi nulle, arbitrage réponses à tort contre refus à
+tort chiffré) ; comment une règle d'activation fixée avant la mesure
+empêche de « corriger » les pièges en réglant sur le test ; et
+comment annoncer un résultat négatif sans le maquiller.
+
+Suite : plan validé le 2026-12-29 — 2026-12-31, nouveau jeu de test
+plus dur jamais vu, mesure honnête de la chaîne par défaut ; à partir
+du 2027-01-01 au Maroc, plateforme temps réel (Kafka, PostgreSQL,
+Power BI) le soir si le temps le permet. Le QCM de l'étape 3 reste en
+attente de ses réponses : pas de nouveau QCM empilé par-dessus.

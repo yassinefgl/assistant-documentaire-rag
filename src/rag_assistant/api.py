@@ -107,6 +107,9 @@ class AskResponse(BaseModel):
     # Avertissements de versions contradictoires (conflicts.py), vide
     # sauf conflit détecté parmi les passages gardés.
     version_conflicts: list[str] = []
+    # Vérification phrase (étape 6) : null si non demandée.
+    sentence_score: float | None = None
+    sentence_threshold: float | None = None
 
 
 def create_app(
@@ -117,6 +120,7 @@ def create_app(
     answerability_threshold: float = DEFAULT_ANSWERABILITY_THRESHOLD,
     rerank_scorer: AnswerabilityScorer | None = None,
     candidate_k: int = DEFAULT_CANDIDATE_K,
+    sentence_threshold: float | None = None,
 ) -> FastAPI:
     """Construit l'application autour d'un index et d'un embedder donnés.
 
@@ -175,6 +179,7 @@ def create_app(
             threshold=seuil,
             answerability_scorer=answerability_scorer,
             answerability_threshold=seuil_repondabilite,
+            sentence_threshold=sentence_threshold,
         )
         # Sources = passages réellement donnés au générateur, donc ceux
         # du contexte (plus le repli répondabilité éventuel). Vide en
@@ -201,6 +206,8 @@ def create_app(
             answerability_score=answer.answerability_score,
             answerability_threshold=answer.answerability_threshold,
             version_conflicts=list(answer.version_conflicts),
+            sentence_score=answer.sentence_score,
+            sentence_threshold=answer.sentence_threshold,
         )
 
     return app

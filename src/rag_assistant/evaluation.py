@@ -64,6 +64,7 @@ from pathlib import Path
 
 from .answerability import (
     DEFAULT_ANSWERABILITY_THRESHOLD,
+    DEFAULT_SENTENCE_THRESHOLD,
     AnswerabilityScorer,
 )
 from .embeddings import Embedder
@@ -103,6 +104,8 @@ class CaseResult:
     # Meilleur score cross-encoder (phase 3), None si le gate cosinus a
     # décidé ou si aucun passage n'a été récupéré.
     answerability_score: float | None = None
+    # Meilleur score phrase (étape 6), None si non demandé.
+    sentence_score: float | None = None
 
 
 @dataclass(frozen=True)
@@ -126,6 +129,7 @@ class Metrics:
     citation_accuracy: float
     # Seuil de répondabilité appliqué (phase 3), None si gate cosinus.
     answerability_threshold: float | None = None
+    sentence_threshold: float | None = None
 
 
 def load_dataset(path: str | Path) -> list[EvalCase]:
@@ -194,6 +198,7 @@ def evaluate(
     answerability_threshold: float = DEFAULT_ANSWERABILITY_THRESHOLD,
     rerank_scorer: AnswerabilityScorer | None = None,
     candidate_k: int = DEFAULT_CANDIDATE_K,
+    sentence_threshold: float | None = None,
 ) -> tuple[Metrics, list[CaseResult]]:
     """Fait tourner la vraie chaîne (recherche + refus + génération) sur le jeu.
 
@@ -237,6 +242,7 @@ def evaluate(
             context_threshold=context_threshold,
             answerability_scorer=answerability_scorer,
             answerability_threshold=answerability_threshold,
+            sentence_threshold=sentence_threshold,
         )
         rank = None
         if case.in_corpus:
@@ -272,6 +278,7 @@ def evaluate(
                 ),
                 top_source=found[0].chunk.source if found else None,
                 answerability_score=answer.answerability_score,
+                sentence_score=answer.sentence_score,
             )
         )
     # Avec le gate répondabilité, le contexte effectif est le seuil de
@@ -292,6 +299,7 @@ def evaluate(
                 if answerability_scorer is not None
                 else None
             ),
+            sentence_threshold=sentence_threshold,
         ),
         results,
     )
@@ -314,6 +322,7 @@ def _metrics(
     threshold: float,
     context_threshold: float,
     answerability_threshold: float | None = None,
+    sentence_threshold: float | None = None,
 ) -> Metrics:
     in_corpus = [r for r in results if r.case.in_corpus]
     n_in = len(in_corpus)
@@ -349,6 +358,7 @@ def _metrics(
             sum(1 for r in in_corpus if r.citation_ok) / n_in if n_in else 0.0
         ),
         answerability_threshold=answerability_threshold,
+        sentence_threshold=sentence_threshold,
     )
 
 
@@ -425,11 +435,25 @@ def calibrate_answerability_threshold(results: list[CaseResult]) -> float:
     return _calibrate_from_scores(scored, DEFAULT_ANSWERABILITY_THRESHOLD)
 
 
+def calibrate_sentence_threshold(results: list[CaseResult]) -> float:
+    """Choisit le seuil phrase qui maximise le F1 du refus (étape 6).
+
+    À n'appeler que sur la calibration, comme les autres seuils.
+    """
+    scored = [
+        (r.sentence_score, r.case.in_corpus)
+        for r in results
+        if r.sentence_score is not None
+    ]
+    return _calibrate_from_scores(scored, DEFAULT_SENTENCE_THRESHOLD)
+
+
 def replay_answerability(
     results: list[CaseResult],
     threshold: float,
     cosine_threshold: float = DEFAULT_REFUSAL_THRESHOLD,
     context_threshold: float = DEFAULT_CONTEXT_THRESHOLD,
+    sentence_threshold: float | None = None,
 ) -> tuple[Metrics, list[CaseResult]]:
     """Rejoue le gate répondabilité à un autre seuil, sans relancer le modèle.
 
@@ -448,6 +472,11 @@ def replay_answerability(
         refused = (
             r.answerability_score is None or r.answerability_score < threshold
         )
+        if sentence_threshold is not None:
+            refused = refused or (
+                r.sentence_score is None
+                or r.sentence_score < sentence_threshold
+            )
         replayed.append(
             CaseResult(
                 case=r.case,
@@ -464,6 +493,7 @@ def replay_answerability(
                 ),
                 top_source=r.top_source,
                 answerability_score=r.answerability_score,
+                sentence_score=r.sentence_score,
             )
         )
     return (
@@ -472,6 +502,7 @@ def replay_answerability(
             cosine_threshold,
             context_threshold,
             answerability_threshold=threshold,
+            sentence_threshold=sentence_threshold,
         ),
         replayed,
     )
@@ -502,6 +533,12 @@ def format_report(
     rerank_test_results: list[CaseResult] | None = None,
     rerank_enabled_default: bool | None = None,
     candidate_k: int = DEFAULT_CANDIDATE_K,
+    sentence_metrics: Metrics | None = None,
+    sentence_results: list[CaseResult] | None = None,
+    sentence_test_metrics: Metrics | None = None,
+    sentence_test_results: list[CaseResult] | None = None,
+    sentence_enabled_default: bool | None = None,
+    sentence_calibration_margin: float | None = None,
 ) -> str:
     """Rapport Markdown : chiffres, méthode, limites, détail par question.
 
@@ -784,6 +821,81 @@ def format_report(
             "de candidats ni l'activation n'y ont été réglés. Coût : "
             f"une inférence cross-encoder par candidat ({candidate_k} "
             f"paires par question au lieu de {k}).",
+            "",
+        ]
+    if sentence_metrics is not None and rerank_metrics is not None:
+        seuil_phrase = sentence_metrics.sentence_threshold
+        seuil_phrase_txt = (
+            "—" if seuil_phrase is None
+            else f"{seuil_phrase:.3f}".replace(".", ",")
+        )
+        marge_txt = (
+            "—" if sentence_calibration_margin is None
+            else f"{sentence_calibration_margin:.3f}".replace(".", ",")
+        )
+        lines += [
+            "## Phase 3, étape 6 : vérification phrase par phrase",
+            "",
+            "Le gate passage (étape 4) note des passages entiers ; les "
+            "2 pièges restants du test (déménagement, télétravail depuis "
+            "l'étranger) passent parce que le passage entier est proche "
+            "du sujet. Étape 6 : le même cross-encoder note aussi chaque "
+            "phrase des passages récupérés, et on répond seulement si "
+            "la meilleure phrase atteint le seuil calibré "
+            f"{seuil_phrase_txt} en plus du gate passage (conditions en "
+            "ET : la phrase ne peut que refuser davantage). Recherche, "
+            "reranking, contexte et génération inchangés.",
+            "",
+            "Méthode : scores phrase calculés une fois par question ; "
+            "seuil calibré uniquement sur la calibration (balayage, "
+            "optimum du F1 du refus du score phrase seul, candidat "
+            "médian, arrondi à 3 décimales), gelé, puis mesuré sur le "
+            "test. Règle d'activation fixée sur la calibration seule, "
+            "avant de mesurer le test : activer par défaut seulement si "
+            "la marge de séparation de calibration (pire valide moins "
+            "meilleur piège) est au moins aussi large que celle du gate "
+            "passage (0,240) et si le F1 de calibration reste parfait. "
+            f"Marge mesurée : {marge_txt} — "
+            + (
+                "règle remplie, vérification phrase activée par défaut."
+                if sentence_enabled_default
+                else "règle non remplie : la vérification phrase reste "
+                "optionnelle et désactivée par défaut "
+                "(--sentence-gate pour l'essayer), quel que soit le "
+                "chiffre du test ci-dessous, qui ne sert pas à décider."
+            ),
+            "",
+            "| Jeu et chaîne | F1 refus | Réponses à tort | Refus à tort | "
+            "Réponses exactes | Citations exactes |",
+            "|---|---|---|---|---|---|",
+        ]
+        sentence_rows = [
+            ("Calibration, sans vérification phrase", rerank_metrics),
+            ("Calibration, avec vérification phrase", sentence_metrics),
+        ]
+        if rerank_test_metrics is not None and sentence_test_metrics is not None:
+            sentence_rows += [
+                ("Test, sans vérification phrase", rerank_test_metrics),
+                ("**Test, avec vérification phrase**", sentence_test_metrics),
+            ]
+        for label, m in sentence_rows:
+            lines.append(
+                f"| {label} | "
+                + f"{m.refusal_f1:.3f}".replace(".", ",")
+                + f" | {m.false_answers} | {m.false_refusals} | "
+                f"{_pct(m.answer_accuracy)} | {_pct(m.citation_accuracy)} |"
+            )
+        lines += [
+            "",
+            "Limite : le score phrase reste une pertinence apprise, pas "
+            "une preuve que la phrase répond à l'aspect précis de la "
+            "question ; et un seuil calibré sur une marge quasi nulle "
+            "est fragile d'une question à l'autre. Le jeu de test avait "
+            "motivé cette brique (ses 2 pièges restants) : il n'est pas "
+            "vierge pour le choix d'architecture, même si ni le seuil ni "
+            "l'activation n'y ont été réglés. Coût : une inférence "
+            "cross-encoder par phrase des passages récupérés, en plus "
+            "des candidats du reranking.",
             "",
         ]
     lines += [

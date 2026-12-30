@@ -37,6 +37,8 @@ from pathlib import Path
 from rag_assistant.answerability import (
     DEFAULT_ANSWERABILITY_ENABLED,
     DEFAULT_ANSWERABILITY_THRESHOLD,
+    DEFAULT_SENTENCE_GATE_ENABLED,
+    DEFAULT_SENTENCE_THRESHOLD,
     AnswerabilityScorer,
     FastEmbedAnswerabilityScorer,
 )
@@ -112,6 +114,20 @@ def main(
         help="candidats hybrides avant reranking (défaut : 10)",
     )
     parser.add_argument(
+        "--sentence-gate",
+        action=argparse.BooleanOptionalAction,
+        default=DEFAULT_SENTENCE_GATE_ENABLED,
+        help="vérification phrase par phrase en plus du gate passage "
+        "(étape 6, désactivée par défaut : marge de calibration quasi "
+        "nulle, voir docs/evaluation.md)",
+    )
+    parser.add_argument(
+        "--sentence-threshold",
+        type=float,
+        default=DEFAULT_SENTENCE_THRESHOLD,
+        help="score cross-encoder minimal de la meilleure phrase",
+    )
+    parser.add_argument(
         "--index-dir",
         type=Path,
         default=DEFAULT_INDEX_DIR,
@@ -134,7 +150,7 @@ def main(
     # reranking activé, c'est le cross-encoder multilingue local,
     # chargé paresseusement. Une seule instance pour les deux usages.
     scorer = answerability_scorer
-    if (args.answerability or args.rerank) and scorer is None:
+    if (args.answerability or args.rerank or args.sentence_gate) and scorer is None:
         scorer = FastEmbedAnswerabilityScorer()
     # L'embedder est injectable pour les tests (baseline lexicale, sans
     # télécharger le modèle) ; en usage réel, c'est le modèle multilingue.
@@ -156,8 +172,9 @@ def main(
         results,
         threshold=args.threshold,
         context_threshold=args.context_threshold,
-        answerability_scorer=scorer if args.answerability else None,
+        answerability_scorer=scorer if (args.answerability or args.sentence_gate) else None,
         answerability_threshold=args.answerability_threshold,
+        sentence_threshold=args.sentence_threshold if args.sentence_gate else None,
     )
     print(answer.text)
     if answer.answerability_score is not None:
@@ -165,7 +182,14 @@ def main(
         print(
             f"[répondabilité : meilleur score {answer.answerability_score:.3f}, "
             f"seuil {answer.answerability_threshold:.3f}, "
-            f"meilleur cosinus {answer.best_score:.3f}]",
+            f"meilleur cosinus {answer.best_score:.3f}"
+            + (
+                f", meilleure phrase {answer.sentence_score:.3f}, "
+                f"seuil phrase {answer.sentence_threshold:.3f}"
+                if answer.sentence_score is not None
+                else ""
+            )
+            + "]",
             file=sys.stderr,
         )
     return 0

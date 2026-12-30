@@ -34,6 +34,8 @@ import uvicorn
 
 from rag_assistant.answerability import (
     DEFAULT_ANSWERABILITY_ENABLED,
+    DEFAULT_SENTENCE_GATE_ENABLED,
+    DEFAULT_SENTENCE_THRESHOLD,
     FastEmbedAnswerabilityScorer,
 )
 from rag_assistant.api import create_app
@@ -74,6 +76,13 @@ def main(argv: list[str] | None = None) -> int:
         help="candidats hybrides avant reranking (défaut : 10)",
     )
     parser.add_argument(
+        "--sentence-gate",
+        action=argparse.BooleanOptionalAction,
+        default=DEFAULT_SENTENCE_GATE_ENABLED,
+        help="vérification phrase par phrase (étape 6, désactivée par "
+        "défaut, voir docs/evaluation.md)",
+    )
+    parser.add_argument(
         "--index-dir",
         type=Path,
         default=DEFAULT_INDEX_DIR,
@@ -93,15 +102,16 @@ def main(argv: list[str] | None = None) -> int:
     # Une seule instance du cross-encoder pour le gate et le reranking.
     scorer = (
         FastEmbedAnswerabilityScorer()
-        if (args.answerability or args.rerank)
+        if (args.answerability or args.rerank or args.sentence_gate)
         else None
     )
     app = create_app(
         index,
         FastEmbedEmbedder(),
-        answerability_scorer=scorer if args.answerability else None,
+        answerability_scorer=scorer if (args.answerability or args.sentence_gate) else None,
         rerank_scorer=scorer if args.rerank else None,
         candidate_k=args.candidate_k,
+        sentence_threshold=DEFAULT_SENTENCE_THRESHOLD if args.sentence_gate else None,
     )
     gate = (
         "répondabilité (cross-encoder)" if args.answerability else "cosinus 0,36"

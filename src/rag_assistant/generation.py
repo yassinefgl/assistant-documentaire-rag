@@ -78,6 +78,10 @@ class Answer:
     # sauf si les passages gardés contiennent plusieurs versions du
     # même document. Le texte de la réponse commence alors par eux.
     version_conflicts: tuple[str, ...] = ()
+    # Vérification phrase (étape 6) : None si non demandée, sinon
+    # meilleure phrase notée et son seuil.
+    sentence_score: float | None = None
+    sentence_threshold: float | None = None
 
 
 @dataclass(frozen=True)
@@ -205,6 +209,7 @@ def answer_question(
     context_threshold: float = DEFAULT_CONTEXT_THRESHOLD,
     answerability_scorer: AnswerabilityScorer | None = None,
     answerability_threshold: float = DEFAULT_ANSWERABILITY_THRESHOLD,
+    sentence_threshold: float | None = None,
 ) -> Answer:
     """Répond à partir des résultats de recherche, ou refuse hors corpus.
 
@@ -233,6 +238,7 @@ def answer_question(
             answerability_scorer,
             threshold=answerability_threshold,
             context_threshold=context_threshold,
+            sentence_threshold=sentence_threshold,
         )
         best_score = decision.best_cosine
         effective_context = decision.context_threshold
@@ -259,6 +265,8 @@ def answer_question(
             answerability_score=answerability_score,
             answerability_threshold=applied_answerability_threshold,
             kept_results=(),
+            sentence_score=getattr(decision, "sentence_score", None),
+            sentence_threshold=getattr(decision, "sentence_threshold", None),
         )
 
     kept = decision.kept_results
@@ -298,4 +306,6 @@ def answer_question(
         answerability_threshold=applied_answerability_threshold,
         kept_results=tuple(kept),
         version_conflicts=warnings,
+        sentence_score=getattr(decision, "sentence_score", None),
+        sentence_threshold=getattr(decision, "sentence_threshold", None),
     )

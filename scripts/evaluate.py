@@ -43,12 +43,15 @@ from pathlib import Path
 from rag_assistant.answerability import (
     DEFAULT_ANSWERABILITY_ENABLED,
     DEFAULT_ANSWERABILITY_THRESHOLD,
+    DEFAULT_SENTENCE_GATE_ENABLED,
+    DEFAULT_SENTENCE_THRESHOLD,
     FastEmbedAnswerabilityScorer,
 )
 from rag_assistant.documents import chunk_document, load_document
 from rag_assistant.embeddings import FastEmbedEmbedder
 from rag_assistant.evaluation import (
     calibrate_answerability_threshold,
+    calibrate_sentence_threshold,
     calibrate_threshold,
     evaluate,
     format_report,
@@ -112,6 +115,13 @@ def main() -> None:
         type=int,
         default=DEFAULT_CANDIDATE_K,
         help="candidats hybrides avant reranking (défaut : 10, fixé avant mesure)",
+    )
+    parser.add_argument(
+        "--sentence-gate",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="évaluer aussi la vérification phrase par phrase (étape 6 ; "
+        "--no-sentence-gate pour sauter la brique)",
     )
     parser.add_argument("--output", type=Path, help="écrire le rapport Markdown ici")
     args = parser.parse_args()
@@ -255,6 +265,76 @@ def main() -> None:
                 f"{rr_enabled} (code : {DEFAULT_RERANK_ENABLED})"
             )
 
+    # Phase 3, étape 6 : vérification phrase par phrase contre la
+    # chaîne de l'étape 5. Calibration d'abord : scores phrase calculés
+    # une fois (seuil phrase -infini = tout passe), seuil calibré sur la
+    # calibration, marge de séparation mesurée, règle d'activation
+    # fixée sur la calibration seule (marge au moins égale aux 0,24 du
+    # gate passage et F1 parfait). Test ensuite, seuil gelé.
+    sent_metrics = sent_results = sent_test_metrics = sent_test_results = None
+    sent_enabled = None
+    sent_threshold = None
+    sent_margin = None
+    if args.answerability and args.rerank and args.sentence_gate:
+        _, sent_scored_results = evaluate(
+            index,
+            embedder,
+            calibration_cases,
+            k=args.k,
+            threshold=args.threshold,
+            context_threshold=args.context_threshold,
+            answerability_scorer=scorer,
+            answerability_threshold=ce_threshold,
+            rerank_scorer=scorer,
+            candidate_k=args.candidate_k,
+            sentence_threshold=float("-inf"),
+        )
+        sent_threshold = round(
+            calibrate_sentence_threshold(sent_scored_results), 3
+        )
+        valid_scores = [
+            r.sentence_score for r in sent_scored_results
+            if r.case.in_corpus and r.sentence_score is not None
+        ]
+        trap_scores = [
+            r.sentence_score for r in sent_scored_results
+            if not r.case.in_corpus and r.sentence_score is not None
+        ]
+        sent_margin = min(valid_scores) - max(trap_scores)
+        sent_metrics, sent_results = replay_answerability(
+            sent_scored_results,
+            ce_threshold,
+            cosine_threshold=args.threshold,
+            context_threshold=args.context_threshold,
+            sentence_threshold=sent_threshold,
+        )
+        sent_enabled = (
+            sent_margin >= 0.24 and sent_metrics.refusal_f1 == 1.0
+        )
+        sent_test_metrics, sent_test_results = evaluate(
+            index,
+            embedder,
+            test_cases,
+            k=args.k,
+            threshold=args.threshold,
+            context_threshold=args.context_threshold,
+            answerability_scorer=scorer,
+            answerability_threshold=ce_threshold,
+            rerank_scorer=scorer,
+            candidate_k=args.candidate_k,
+            sentence_threshold=sent_threshold,
+        )
+        if sent_threshold != DEFAULT_SENTENCE_THRESHOLD or (
+            sent_enabled != DEFAULT_SENTENCE_GATE_ENABLED
+        ):
+            print(
+                "ATTENTION : constantes du code à mettre à jour — seuil "
+                f"phrase calibré {sent_threshold:.3f} (code : "
+                f"{DEFAULT_SENTENCE_THRESHOLD:.3f}), activation par "
+                f"défaut selon la règle : {sent_enabled} (code : "
+                f"{DEFAULT_SENTENCE_GATE_ENABLED})"
+            )
+
     for label, m in (
         (f"contexte couplé ≥ {baseline_metrics.context_threshold:.3f}, "
          f"refus {baseline_metrics.threshold:.3f}", baseline_metrics),
@@ -275,6 +355,10 @@ def main() -> None:
              rr_metrics),
             (f"TEST, reranking top-{args.candidate_k} -> top-{args.k}",
              rr_test_metrics),
+            (f"calibration, vérification phrase seuil {sent_threshold or 0:.3f}",
+             sent_metrics),
+            (f"TEST, vérification phrase seuil gelé {sent_threshold or 0:.3f}",
+             sent_test_metrics),
         )
         if m is not None
     ):
@@ -326,6 +410,14 @@ def main() -> None:
             f"{ce_threshold:.3f}, activation par défaut selon la règle "
             f"fixée avant mesure : {'oui' if ce_enabled else 'non'}"
         )
+    if sent_enabled is not None:
+        print(
+            "Vérification phrase : seuil calibré sur la calibration "
+            f"{sent_threshold:.3f}, marge de calibration "
+            f"{sent_margin:.3f}, activation par défaut selon la règle "
+            f"fixée sur la calibration seule : "
+            f"{'oui' if sent_enabled else 'non'}"
+        )
     if rr_enabled is not None:
         print(
             f"Reranking top-{args.candidate_k} -> top-{args.k} : "
@@ -350,6 +442,12 @@ def main() -> None:
             rerank_test_results=rr_test_results,
             rerank_enabled_default=rr_enabled,
             candidate_k=args.candidate_k,
+            sentence_metrics=sent_metrics,
+            sentence_results=sent_results,
+            sentence_test_metrics=sent_test_metrics,
+            sentence_test_results=sent_test_results,
+            sentence_enabled_default=sent_enabled,
+            sentence_calibration_margin=sent_margin,
         )
         args.output.parent.mkdir(parents=True, exist_ok=True)
         args.output.write_text(report, encoding="utf-8")

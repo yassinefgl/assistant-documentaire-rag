@@ -47,7 +47,7 @@ Limite à annoncer avec ces chiffres : le jeu de test avait déjà motivé le ch
 
 ## Phase 3, étape 5 : reranking par cross-encoder
 
-Avant : recherche hybride top-5 directe, gate de répondabilité au seuil gelé -3,443. Après : candidats hybrides top-10 reclassés par le même cross-encoder (`BAAI/bge-reranker-v2-m3-int8`), top-5 final gardé, puis même gate au même seuil gelé, même contexte cosinus ≥ 0,20, même génération. Les scores du reranking sont réutilisés par le gate (un seul passage du modèle, sur les candidats) ; son meilleur score est un max sur les candidats, donc il ne peut pas baisser par rapport à l'ancien top-5 et peut monter quand le bon passage était hors du top-5. Nombre de candidats fixé avant mesure, pas réglé sur le test.
+Avant : recherche hybride top-5 directe, gate de répondabilité au seuil gelé -3,443. Après : candidats hybrides top-10 reclassés par le même cross-encoder (`BAAI/bge-reranker-v2-m3-int8`), top-5 final gardé, puis même gate au même seuil gelé, même contexte cosinus ≥ 0,20, même génération. Les scores du reranking sont réutilisés par le gate (un seul passage du modèle, sur les candidats) ; le meilleur score du gate est inchangé, seule la composition du top-5 final change. Nombre de candidats fixé avant mesure, pas réglé sur le test.
 
 | Jeu et chaîne | hit@1 | hit@5 | MRR | F1 refus | Réponses à tort | Refus à tort | Réponses exactes | Citations exactes |
 |---|---|---|---|---|---|---|---|---|
@@ -59,6 +59,21 @@ Avant : recherche hybride top-5 directe, gate de répondabilité au seuil gelé 
 Règle d'activation fixée avant la mesure : activer le reranking par défaut seulement si, sur la calibration, le MRR s'améliore strictement (avant : 0,883), sans baisse de hit@5 (avant : 100,0 %), sans baisse du F1 du refus (avant : 1,000) et sans refus à tort supplémentaire (avant : 0). Résultat sur la calibration : MRR 1,000, hit@5 100,0 %, F1 refus 1,000, 0 refus à tort — règle remplie, reranking activé par défaut dans le CLI et le serveur.
 
 Limites à annoncer avec ces chiffres : le corpus fictif n'a que 18 chunks, donc 10 candidats couvrent plus de la moitié du corpus — l'effet est plus facile ici qu'en production (50 à 100 candidats sur des milliers de documents). Le défaut corrigé (une question valide hors du top-5) avait été vu sur le jeu de test : il n'est pas vierge pour le choix de cette brique, même si ni le nombre de candidats ni l'activation n'y ont été réglés. Coût : une inférence cross-encoder par candidat (10 paires par question au lieu de 5).
+
+## Phase 3, étape 6 : vérification phrase par phrase
+
+Le gate passage (étape 4) note des passages entiers ; les 2 pièges restants du test (déménagement, télétravail depuis l'étranger) passent parce que le passage entier est proche du sujet. Étape 6 : le même cross-encoder note aussi chaque phrase des passages récupérés, et on répond seulement si la meilleure phrase atteint le seuil calibré -0,899 en plus du gate passage (conditions en ET : la phrase ne peut que refuser davantage). Recherche, reranking, contexte et génération inchangés.
+
+Méthode : scores phrase calculés une fois par question ; seuil calibré uniquement sur la calibration (balayage, optimum du F1 du refus du score phrase seul, candidat médian, arrondi à 3 décimales), gelé, puis mesuré sur le test. Règle d'activation fixée sur la calibration seule, avant de mesurer le test : activer par défaut seulement si la marge de séparation de calibration (pire valide moins meilleur piège) est au moins aussi large que celle du gate passage (0,240) et si le F1 de calibration reste parfait. Marge mesurée : 0,005 — règle non remplie : la vérification phrase reste optionnelle et désactivée par défaut (--sentence-gate pour l'essayer), quel que soit le chiffre du test ci-dessous, qui ne sert pas à décider.
+
+| Jeu et chaîne | F1 refus | Réponses à tort | Refus à tort | Réponses exactes | Citations exactes |
+|---|---|---|---|---|---|
+| Calibration, sans vérification phrase | 1,000 | 0 | 0 | 93,8 % | 100,0 % |
+| Calibration, avec vérification phrase | 1,000 | 0 | 0 | 93,8 % | 100,0 % |
+| Test, sans vérification phrase | 0,857 | 2 | 0 | 81,2 % | 96,9 % |
+| **Test, avec vérification phrase** | 0,800 | 0 | 4 | 75,0 % | 84,4 % |
+
+Limite : le score phrase reste une pertinence apprise, pas une preuve que la phrase répond à l'aspect précis de la question ; et un seuil calibré sur une marge quasi nulle est fragile d'une question à l'autre. Le jeu de test avait motivé cette brique (ses 2 pièges restants) : il n'est pas vierge pour le choix d'architecture, même si ni le seuil ni l'activation n'y ont été réglés. Coût : une inférence cross-encoder par phrase des passages récupérés, en plus des candidats du reranking.
 
 ## Calibration du seuil de refus (jeu de calibration uniquement)
 

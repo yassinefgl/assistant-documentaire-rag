@@ -69,10 +69,12 @@ question
     génération                                    multilingue local lit
                                                   question+passage ensemble,
                                                   meilleur score ≥ −3,443
-                                                  calibré ; ancien gate
-                                                  cosinus ≥ 0,36 dans
-                                                  refusal.py, contexte donné
-                                                  au générateur ≥ 0,20)
+                                                  calibré ; vérification
+                                                  phrase optionnelle étape 6,
+                                                  désactivée par défaut ;
+                                                  ancien gate cosinus ≥ 0,36
+                                                  dans refusal.py, contexte
+                                                  donné au générateur ≥ 0,20)
   → génération citée               generation.py  (extractive par défaut ;
                                                    prompt strict prêt pour
                                                    brancher un LLM)
@@ -183,7 +185,7 @@ chaîne (`search_chunks` → `answer_question`), rien n'est dupliqué.
   lourde en échange). Pour un vrai déploiement on séparerait image
   applicative légère et modèle/index en volume.
 
-## Résultats mesurés (phase 3, étapes 4-5 ; historique phase 2 ci-dessous)
+## Résultats mesurés (phase 3, étapes 4-6 ; historique phase 2 ci-dessous)
 
 Jeu élargi à 80 questions étiquetées, calibration et mesure séparées :
 les 40 questions d'origine (32 dans le corpus, 8 hors corpus) sont le jeu
@@ -280,6 +282,39 @@ milliers de documents, on récupérerait 50 à 100 candidats et le gain
 serait plus modeste. Détail par question dans
 [`docs/evaluation.md`](docs/evaluation.md).
 
+Phase 3, étape 6 (2026-12-30) : vérification phrase par phrase,
+jugée avant/après à chaîne inchangée. Le même cross-encoder note
+chaque phrase des passages récupérés ; on répond seulement si la
+meilleure phrase atteint le seuil calibré −0,899 en plus du gate
+passage. Règle d'activation fixée sur la calibration seule, avant de
+mesurer le test : marge de séparation de calibration au moins aussi
+large que celle du gate passage (0,240) et F1 de calibration parfait.
+Marge mesurée : 0,005 seulement (pire valide −0,897, meilleur piège
+−0,902) — règle non remplie, vérification gardée optionnelle et
+désactivée par défaut (`--sentence-gate`).
+
+| Jeu et chaîne | F1 refus | Réponses à tort | Refus à tort | Réponses exactes | Citations exactes |
+|---|---|---|---|---|---|
+| Calibration, sans vérification phrase | 1,000 | 0 | 0 | 93,8 % | 100 % |
+| Calibration, avec vérification phrase | 1,000 | 0 | 0 | 93,8 % | 100 % |
+| Test, sans vérification phrase | 0,857 | 2 | 0 | 81,2 % | 96,9 % |
+| **Test, avec vérification phrase** | **0,800** | **0** | **4** | **75,0 %** | **84,4 %** |
+
+Lecture honnête : la vérification phrase attrape bien les 2 pièges
+restants (meilleures phrases −2,501 pour le déménagement et −3,235
+pour le télétravail depuis l'étranger, très sous le seuil −0,899 ;
+vérifié en CLI), mais elle refuse aussi 4 questions valides du test :
+le F1 du refus baisse (0,857 → 0,800) et les réponses exactes aussi.
+Un score de pertinence phrase par phrase ne distingue toujours pas
+« la phrase répond à l'aspect précis » de « la phrase est formulée
+autrement » ; avec une marge de calibration quasi nulle, activer
+serait régler sur le test. La brique reste dans le code, mesurée et
+désactivée : c'est un résultat négatif assumé, pas un gain. Deux
+autres pistes ont été mesurées sur la calibration et écartées le même
+jour : couverture sémantique mot à mot (similarités absurdes sur mots
+isolés) et entailment NLI multilingue (recouvrement valides/pièges).
+Détail dans [`docs/evaluation.md`](docs/evaluation.md).
+
 Historique phase 2, étape 1 (2026-12-24) : hybride BM25 + sémantique
 contre sémantique seule, même seuil couplé 0,36 — hit@1 78,1 % dans les
 deux cas, MRR 0,872 → 0,883, F1 refus 0,769, réponses exactes 84,4 %.
@@ -303,6 +338,12 @@ Historique étape 6 (2026-12-22) : refus F1 0,545 au seuil provisoire
   de calibration du seuil est mince (0,24 entre pire valide et meilleur
   piège), et le score est une pertinence apprise, pas une preuve
   d'entailment.
+- Vérification phrase par phrase (phase 3, étape 6) : mesurée et
+  désactivée par défaut. Elle attrape les 2 pièges restants du test
+  mais refuse 4 questions valides (F1 du refus 0,857 → 0,800) et sa
+  marge de calibration est quasi nulle (0,005 contre 0,240 pour le
+  gate passage) ; `--sentence-gate` permet de l'essayer. Les 2 pièges
+  restent donc répondus à tort dans la chaîne par défaut.
 - Reranking (phase 3, étape 5) : hit@1/MRR parfaits sur les deux jeux,
   mais 10 candidats sur un corpus fictif de 18 chunks couvrent plus de
   la moitié du corpus — l'effet est plus facile ici qu'en production.
@@ -374,9 +415,14 @@ Phase 3 :
   (refus à tort du verrouillage corrigé, 2 réponses à tort inchangées),
   activé par défaut selon la règle fixée avant mesure sur la
   calibration.
+- [x] Étape 6 — Vérification phrase par phrase : mesurée, elle attrape
+  les 2 pièges restants du test mais refuse 4 questions valides
+  (F1 du refus 0,857 → 0,800) et sa marge de calibration est quasi
+  nulle (0,005) ; gardée optionnelle et désactivée par défaut
+  (`--sentence-gate`), selon la règle fixée avant la mesure du test.
 
 Chaque étape, ses mesures et ce qu'il faut savoir défendre en entretien
-sont notés dans [`docs/journal.md`](docs/journal.md). 107 tests unitaires,
+sont notés dans [`docs/journal.md`](docs/journal.md). 118 tests unitaires,
 verts, sans téléchargement de modèle :
 
 ```bash
@@ -385,11 +431,12 @@ PYTHONPATH=src .venv/bin/python -m unittest discover -s tests -v
 
 ## Suite possible (à mesurer, pas à supposer)
 
-Le contrôle de répondabilité (phase 3, étape 4) et le reranking
-(étape 5) sont faits. La recherche est parfaite sur ce petit jeu, donc
-la suite utile n'est plus une brique de recherche : un nouveau jeu de
-test vierge et plus dur (celui-ci a servi à décider, et le corpus de
-18 chunks rend le reranking facile), un modèle d'entailment comparé au
+Le contrôle de répondabilité (phase 3, étape 4), le reranking
+(étape 5) et la vérification phrase mesurée puis désactivée (étape 6)
+sont faits. La recherche est parfaite sur ce petit jeu, donc la suite
+utile n'est plus une brique de recherche : un nouveau jeu de test
+vierge et plus dur (celui-ci a servi à décider, et le corpus de
+18 chunks rend le reranking facile), un juge LLM local comparé au
 cross-encoder pour les 2 pièges restants, ou la génération (réponses
 exactes 81,2 % sur le test malgré un classement parfait). Puis —
 seulement après choix explicite — fine-tuning des embeddings sur des
