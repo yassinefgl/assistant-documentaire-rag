@@ -978,3 +978,89 @@ def format_report(
             lines.append(line)
     lines.append("")
     return "\n".join(lines)
+
+
+def format_holdout_report(
+    metrics: Metrics,
+    results: list[CaseResult],
+    k: int,
+    corpus_chunks: int,
+    dataset_sha256: str,
+) -> str:
+    """Rapport du jeu de test vierge v2 (phase 3, étape 7, 2026-12-31).
+
+    Le jeu v2 (`data/eval/questions-test-v2.jsonl`) a été écrit et figé
+    (empreinte SHA-256 ci-dessous) avant sa première mesure : aucun
+    seuil, aucun paramètre et aucune question n'ont été ajustés après
+    avoir vu les résultats. La chaîne mesurée est la chaîne par défaut
+    complète (hybride top-10, reranking, gate répondabilité au seuil
+    gelé, contexte 0,20, vérification phrase désactivée). Ce rapport ne
+    sert à régler rien : dès qu'on ajuste un paramètre en le regardant,
+    le jeu v2 cesse d'être vierge, comme le jeu de test v1 avant lui.
+    """
+    seuil = metrics.answerability_threshold
+    seuil_txt = "—" if seuil is None else f"{seuil:.3f}".replace(".", ",")
+    lines = [
+        "# Évaluation sur jeu de test vierge v2 (étape 7)",
+        "",
+        f"Jeu : {metrics.n_questions} questions "
+        f"({metrics.n_in_corpus} dans le corpus, "
+        f"{metrics.n_out_of_corpus} hors corpus, toutes des pièges "
+        "proches du sujet), écrites le 2026-12-31 en reformulations et "
+        "scénarios (dont 2 en anglais), figées avant la première mesure "
+        f"(SHA-256 du fichier : `{dataset_sha256}`). Corpus fictif de "
+        f"{corpus_chunks} chunks. Chaîne par défaut mesurée telle quelle, "
+        "sans aucun réglage : recherche hybride BM25 + sémantique, "
+        f"candidats top-10 reclassés par le cross-encoder, top-{k} final, "
+        f"gate de répondabilité au seuil gelé {seuil_txt}, contexte "
+        "cosinus ≥ "
+        + f"{metrics.context_threshold:.2f}".replace(".", ",")
+        + ", génération extractive, vérification phrase désactivée "
+        "(étape 6).",
+        "",
+        "| Jeu | hit@1 | hit@" f"{k} | MRR | F1 refus | Réponses à tort | "
+        "Refus à tort | Réponses exactes | Citations exactes |",
+        "|---|---|---|---|---|---|---|---|---|",
+        f"| **Test v2 vierge** | **{_pct(metrics.hit_at_1)}** | "
+        f"**{_pct(metrics.hit_at_k)}** | "
+        f"**{metrics.mrr:.3f}**".replace(".", ",")
+        + f" | **{metrics.refusal_f1:.3f}**".replace(".", ",")
+        + f" | {metrics.false_answers} | {metrics.false_refusals} | "
+        f"**{_pct(metrics.answer_accuracy)}** | "
+        f"**{_pct(metrics.citation_accuracy)}** |",
+        "",
+        f"Refus : précision {_pct(metrics.refusal_precision)}, rappel "
+        f"{_pct(metrics.refusal_recall)}. Sur 32 questions valides, une "
+        "question vaut environ 3 points ; sur 8 pièges, une question "
+        "vaut 12,5 points de rappel du refus. Questions toujours "
+        "écrites par l'auteur à partir du même corpus fictif, pas par "
+        "de vrais utilisateurs : c'est une mesure de généralisation à "
+        "des formulations nouvelles, pas une performance en production.",
+        "",
+        "## Détail par question",
+        "",
+        "| Question | Attendu | Cosinus | Répondabilité | Décision | "
+        "Rang du bon doc | Réponse exacte |",
+        "|---|---|---|---|---|---|---|",
+    ]
+    for result in results:
+        case = result.case
+        expected = case.expected_source or "hors corpus"
+        score = (
+            "—" if result.best_score is None
+            else f"{result.best_score:.3f}".replace(".", ",")
+        )
+        ce = (
+            "—" if result.answerability_score is None
+            else f"{result.answerability_score:.3f}".replace(".", ",")
+        )
+        decision = "refus" if result.refused else "réponse"
+        rank = "—" if result.rank is None else str(result.rank)
+        exact = "—" if result.answer_ok is None else ("oui" if result.answer_ok else "non")
+        question = case.question.replace("|", "\\|")
+        lines.append(
+            f"| {question} | {expected} | {score} | {ce} | {decision} | "
+            f"{rank} | {exact} |"
+        )
+    lines.append("")
+    return "\n".join(lines)

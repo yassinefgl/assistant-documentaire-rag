@@ -185,7 +185,7 @@ chaîne (`search_chunks` → `answer_question`), rien n'est dupliqué.
   lourde en échange). Pour un vrai déploiement on séparerait image
   applicative légère et modèle/index en volume.
 
-## Résultats mesurés (phase 3, étapes 4-6 ; historique phase 2 ci-dessous)
+## Résultats mesurés (phase 3, étapes 4-7 ; historique phase 2 ci-dessous)
 
 Jeu élargi à 80 questions étiquetées, calibration et mesure séparées :
 les 40 questions d'origine (32 dans le corpus, 8 hors corpus) sont le jeu
@@ -315,6 +315,37 @@ jour : couverture sémantique mot à mot (similarités absurdes sur mots
 isolés) et entailment NLI multilingue (recouvrement valides/pièges).
 Détail dans [`docs/evaluation.md`](docs/evaluation.md).
 
+Phase 3, étape 7 (2026-12-31) : nouveau jeu de test vierge et plus dur,
+mesuré une fois, sans aucun réglage. 40 questions écrites le jour même en
+reformulations et scénarios du quotidien (dont 2 en anglais, aucune
+reprise des jeux calibration/test v1), 32 dans le corpus et 8 pièges
+nouveaux (congés décès, RTT, congé sans solde, lunettes, prime
+d'ancienneté…), figées avant la première mesure (SHA-256 dans le
+rapport). Chaîne par défaut inchangée : hybride top-10, reranking, gate
+au seuil gelé −3,443, contexte 0,20, vérification phrase désactivée.
+Rapport complet : [`docs/evaluation-test-v2.md`](docs/evaluation-test-v2.md),
+reproductible avec `scripts/evaluate_holdout.py`.
+
+| Jeu | hit@1 | hit@5 | MRR | F1 refus | Réponses à tort | Refus à tort | Réponses exactes | Citations exactes |
+|---|---|---|---|---|---|---|---|---|
+| Test v1 (étape 5, formulations directes) | 100 % | 100 % | 1,000 | 0,857 | 2 | 0 | 81,2 % | 96,9 % |
+| **Test v2 vierge (reformulations/scénarios)** | **96,9 %** | **100 %** | **0,984** | **0,435** | **3** | **10** | **50,0 %** | **65,6 %** |
+
+Lecture honnête : la recherche généralise (bon document premier 31 fois
+sur 32, toujours dans le top-5), mais le gate de répondabilité, calibré
+sur des questions directes, casse sur des formulations indirectes :
+10 questions valides sur 32 sont refusées à tort (verrouillage de session
+−8,747, vacances non prises −5,313, lien suspect −5,138…) alors que leur
+bon document est classé premier, et 3 pièges passent encore (congés
+décès −1,597, RTT −1,127, prime d'ancienneté −3,120). Le score
+cross-encoder récompense la ressemblance de formulation question/passage,
+pas seulement la présence de la réponse. Aucun seuil n'a été retouché
+après cette mesure : le jeu v2 vient de servir, il n'est plus vierge
+pour régler quoi que ce soit. La suite honnête serait un jeu de
+calibration beaucoup plus grand et varié en formulations (ou un juge qui
+raisonne), mesuré ensuite sur un nouveau jeu vierge — pas un nouveau
+seuil choisi en regardant ces 40 questions.
+
 Historique phase 2, étape 1 (2026-12-24) : hybride BM25 + sémantique
 contre sémantique seule, même seuil couplé 0,36 — hit@1 78,1 % dans les
 deux cas, MRR 0,872 → 0,883, F1 refus 0,769, réponses exactes 84,4 %.
@@ -344,6 +375,13 @@ Historique étape 6 (2026-12-22) : refus F1 0,545 au seuil provisoire
   marge de calibration est quasi nulle (0,005 contre 0,240 pour le
   gate passage) ; `--sentence-gate` permet de l'essayer. Les 2 pièges
   restent donc répondus à tort dans la chaîne par défaut.
+- Jeu vierge v2 (étape 7) : sur des reformulations/scénarios jamais
+  vus, le gate refuse 10 questions valides sur 32 et laisse passer
+  3 pièges sur 8 (F1 du refus 0,435, réponses exactes 50,0 %), alors
+  que la recherche classe le bon document premier 31 fois sur 32. Les
+  chiffres des étapes 4-5 valent pour des formulations directes
+  proches des documents ; ils ne se généralisent pas tels quels à des
+  questions du quotidien. Aucun paramètre n'a été réglé sur le v2.
 - Reranking (phase 3, étape 5) : hit@1/MRR parfaits sur les deux jeux,
   mais 10 candidats sur un corpus fictif de 18 chunks couvrent plus de
   la moitié du corpus — l'effet est plus facile ici qu'en production.
@@ -420,9 +458,14 @@ Phase 3 :
   (F1 du refus 0,857 → 0,800) et sa marge de calibration est quasi
   nulle (0,005) ; gardée optionnelle et désactivée par défaut
   (`--sentence-gate`), selon la règle fixée avant la mesure du test.
+- [x] Étape 7 — Jeu de test vierge v2 plus dur (reformulations et
+  scénarios, 40 questions figées avant mesure) : recherche quasi
+  parfaite (hit@1 96,9 %, MRR 0,984) mais gate fragile hors formulations
+  directes (F1 du refus 0,435, 10 refus à tort, 3 réponses à tort,
+  réponses exactes 50,0 %). Aucun réglage après mesure.
 
 Chaque étape, ses mesures et ce qu'il faut savoir défendre en entretien
-sont notés dans [`docs/journal.md`](docs/journal.md). 118 tests unitaires,
+sont notés dans [`docs/journal.md`](docs/journal.md). 121 tests unitaires,
 verts, sans téléchargement de modèle :
 
 ```bash
@@ -431,16 +474,7 @@ PYTHONPATH=src .venv/bin/python -m unittest discover -s tests -v
 
 ## Suite possible (à mesurer, pas à supposer)
 
-Le contrôle de répondabilité (phase 3, étape 4), le reranking
-(étape 5) et la vérification phrase mesurée puis désactivée (étape 6)
-sont faits. La recherche est parfaite sur ce petit jeu, donc la suite
-utile n'est plus une brique de recherche : un nouveau jeu de test
-vierge et plus dur (celui-ci a servi à décider, et le corpus de
-18 chunks rend le reranking facile), un juge LLM local comparé au
-cross-encoder pour les 2 pièges restants, ou la génération (réponses
-exactes 81,2 % sur le test malgré un classement parfait). Puis —
-seulement après choix explicite — fine-tuning des embeddings sur des
-paires question/document, agent IA réutilisant la brique RAG, ou
-dashboard Power BI. Branchement d'un LLM sur `build_prompt` reste
+Le contrôle de répondabilité (étape 4), le reranking (étape 5), la vérification phrase mesurée puis désactivée (étape 6) et le jeu vierge v2 (étape 7) sont faits. Le v2 désigne le vrai chantier : le gate casse sur les formulations indirectes (10 refus à tort) alors que la recherche tient. Suite utile, seulement après choix explicite : un jeu de calibration beaucoup plus grand et varié en formulations pour recalibrer le gate (puis mesure sur un nouveau jeu vierge), un juge LLM local comparé au cross-encoder, ou la génération. Puis — toujours après choix — fine-tuning des embeddings, agent IA réutilisant la brique RAG, ou dashboard Power BI. 
+Branchement d'un LLM sur `build_prompt` reste
 possible. Chaque amélioration se juge sur le jeu d'évaluation,
 avant/après, seuil calibré sur la calibration uniquement.

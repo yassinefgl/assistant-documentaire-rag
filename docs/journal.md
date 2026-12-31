@@ -841,3 +841,80 @@ plus dur jamais vu, mesure honnête de la chaîne par défaut ; à partir
 du 2027-01-01 au Maroc, plateforme temps réel (Kafka, PostgreSQL,
 Power BI) le soir si le temps le permet. Le QCM de l'étape 3 reste en
 attente de ses réponses : pas de nouveau QCM empilé par-dessus.
+
+## 2026-12-31 — Phase 3, étape 7 : jeu de test vierge v2, mesure honnête
+
+- Origine : plan validé le 2026-12-29 — après le résultat négatif de
+  l'étape 6, mesurer la chaîne par défaut sur un nouveau jeu plus dur
+  jamais vu, au lieu d'empiler une brique. Le jeu de test v1 avait servi
+  à décider des étapes 4-6 ; ses chiffres parfaits de recherche et son
+  F1 de refus 0,857 ne prouvaient plus la généralisation.
+- Jeu v2 (`data/eval/questions-test-v2.jsonl`) : 40 questions écrites le
+  2026-12-31, 32 dans le corpus en reformulations et scénarios du
+  quotidien (« Je pars en pause déjeuner sans fermer ma session… »,
+  « Mon PC portable a trois ans… », 2 en anglais, aucune question reprise
+  des jeux calibration/test v1, vérifié par test) et 8 pièges nouveaux
+  proches du sujet (congés décès, congé sans solde, RTT, chaise
+  ergonomique, lunettes, prime d'ancienneté, téléphone mobile, parking
+  voiture). Figé avant la première mesure : SHA-256
+  `d086ed32f26d3f1a33dd03578330309282076ac90b3675de1ecddb1c4f8e793b`,
+  inscrit dans le rapport. `scripts/evaluate_holdout.py` fait tourner la
+  chaîne par défaut telle quelle (hybride top-10, reranking, gate au
+  seuil gelé −3,443, contexte 0,20, vérification phrase désactivée) ;
+  rapport `docs/evaluation-test-v2.md`, détail par question.
+- Mesuré le 2026-12-31, corpus fictif de 18 chunks : hit@1 96,9 %
+  (31/32), hit@5 100 %, MRR 0,984 — la recherche généralise aux
+  formulations nouvelles. Mais F1 du refus 0,435 (précision 33,3 %,
+  rappel 62,5 %) : 10 refus à tort sur 32 questions valides et
+  3 réponses à tort sur 8 pièges ; réponses exactes 50,0 % (16/32),
+  citations exactes 65,6 %. Contre le test v1 (formulations directes) :
+  F1 0,857 → 0,435, réponses exactes 81,2 % → 50,0 %.
+- Lecture honnête, cas par cas. Les refus à tort ont presque tous leur
+  bon document classé premier : ce n'est pas la recherche qui casse,
+  c'est le gate. Le cross-encoder note très bas des questions indirectes
+  dont la réponse est pourtant dans le passage premier (verrouillage de
+  session −8,747, vacances non prises −5,313, lien suspect −5,138,
+  certification −4,688, PC de trois ans −4,734, question télétravail en
+  anglais −4,186). Son score récompense la ressemblance de formulation
+  entre question et passage ; calibré sur 40 questions directes, le
+  seuil −3,443 ne tient pas sur des scénarios. Les 3 pièges qui passent
+  (congés décès −1,597, RTT −1,127, prime d'ancienneté −3,120) sont
+  formulés comme des questions directes sur des sujets voisins : le
+  gate confond « bien formulé et proche » avec « réponse présente », et
+  « mal formulé mais répondable » avec « hors corpus ». Quelques
+  réponses acceptées perdent aussi les termes attendus (génération
+  extractive, limite connue).
+- Décision : aucun seuil, aucune question, aucun paramètre retouché
+  après la mesure. Baisser le seuil en regardant ces scores
+  « corrigerait » les refus à tort et détruirait la valeur du jeu ; le
+  v2 vient de servir, il n'est plus vierge. La suite honnête, si
+  Yassine la choisit : construire un jeu de calibration beaucoup plus
+  grand et varié en formulations (directes, scénarios, anglais),
+  recalibrer le gate dessus, puis mesurer sur un nouveau jeu vierge
+  v3 — ou comparer un juge LLM local. Limites qui restent : questions
+  écrites par l'auteur sur le même corpus fictif de 18 chunks, pas de
+  vrais utilisateurs ; 8 pièges, une question vaut 12,5 points de
+  rappel du refus.
+- Tests : 3 nouveaux (`tests/test_holdout.py` : forme du jeu v2,
+  aucun recouvrement avec les questions v1, rapport avec empreinte),
+  121 au total, verts, sans téléchargement de modèle. Première
+  tentative de mesure échouée sur le cache modèle (téléchargement dans
+  /tmp plein) ; relancée avec le cache local `.model-cache`, questions
+  et seuils inchangés — aucun résultat n'avait été produit avant.
+
+À défendre en entretien : pourquoi un jeu vierge plus dur vaut plus
+qu'une brique de plus (il a révélé que le maillon faible n'est pas la
+recherche mais le gate hors formulations directes) ; comment on fige un
+jeu avant mesure (empreinte, aucun réglage après) ; comment annoncer
+un F1 qui chute de 0,857 à 0,435 sans le maquiller, en distinguant ce
+qui généralise (recherche) de ce qui casse (gate calibré sur peu de
+questions directes) ; et pourquoi la correction n'est pas « baisser le
+seuil » mais plus de données de calibration variées, puis un nouveau
+jeu vierge.
+
+Suite : seulement après le choix explicite de Yassine — calibration
+élargie et variée puis jeu v3, juge LLM local, génération, fine-tuning
+des embeddings, agent IA, dashboard Power BI, plateforme temps réel
+prévue au Maroc à partir du 2027-01-01 si le temps le permet — ou
+pause. Le QCM de l'étape 3 reste en attente de ses réponses : pas de
+nouveau QCM empilé par-dessus.
